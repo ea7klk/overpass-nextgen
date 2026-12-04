@@ -24,7 +24,7 @@ from .db import apply_schema, connect, get_state
 from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
 from .limiter import SpacedLimiter
 from .parse import parse_diff
-from .resolve import ApiClient, resolver_for
+from .resolve import ApiClient, closure, resolver_for
 from .usage import record as record_request
 from .writer import apply_diff, hold, rebuild_geometry, rebuild_relation_geometry
 
@@ -84,7 +84,10 @@ def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int
         LOG.info("discarded stale queue entry %s (v%s < v%s)", key, version, current)
         return True
     try:
-        objects = client.full(kind, object_id)
+        # closure(), not full(): /full leaves sub-relation members and
+        # way nodes behind, and writing that payload makes a relation
+        # permanently short of itself.
+        objects = closure(client, kind, object_id)
     except Exception as exc:             # transient
         _backoff(conn, key, exc); conn.commit()
         return False

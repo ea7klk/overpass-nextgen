@@ -91,3 +91,30 @@ def test_headers_include_user_agent_and_referer():
     import inspect
     source = inspect.getsource(ApiClient._transport)
     assert "User-Agent" in source and "Referer" in source
+
+
+# --- /full exists only for ways and relations ----------------------------
+#
+# A node has no closure, so `node/{id}/full` is a 404. The resolver treats a
+# 404 as "deleted upstream" and backs off, so every node that ever needed
+# enrichment would have been permanently unresolvable -- quietly, and at one
+# request an hour forever.
+#
+# Confirmed against the live API: node/262686 -> 200, node/262686/full -> 404.
+
+def test_full_fetches_a_plain_node():
+    c = FakeClient([("node/262686", NODE_XML.replace(b'id="1"', b'id="262686"'))])
+    c.full("node", 262686)
+    assert c.calls == ["node/262686"], "nodes must not use /full"
+
+
+def test_full_still_expands_ways_and_relations():
+    rel = b'<?xml version="1.0"?><osm version="0.6"><relation id="20" version="1">' \
+          b'<member type="way" ref="10" role=""/></relation></osm>'
+    c = FakeClient([("way/10/full", WAY_XML)])
+    c.full("way", 10)
+    assert c.calls == ["way/10/full"]
+
+    c2 = FakeClient([("relation/20/full", rel)])
+    c2.full("relation", 20)
+    assert c2.calls == ["relation/20/full"]

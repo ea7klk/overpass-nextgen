@@ -139,8 +139,17 @@ class ApiClient:
         return out
 
     def full(self, kind: str, object_id: int) -> list[DiffObject]:
-        """Full closure of one object, resolved server-side."""
-        return self._parse(self._get(f"{kind}/{object_id}/full"))
+        """One object, plus everything it references where the API supports it.
+
+        ``{kind}/{id}/full`` exists only for ways and relations. A node has no
+        closure, so ``node/{id}/full`` answers 404 -- and a 404 is read as
+        "deleted upstream", which backs the entry off rather than failing
+        loudly. Every node that ever needed enrichment would have retried once
+        an hour forever, and looked like missing data. Verified against the live
+        API: node/262686 -> 200, node/262686/full -> 404.
+        """
+        suffix = "" if kind == "node" else "/full"
+        return self._parse(self._get(f"{kind}/{object_id}{suffix}"))
 
     def batch(self, kind: str, ids: Sequence[int]) -> list[DiffObject]:
         plural = {"node": "nodes", "way": "ways", "relation": "relations"}[kind]

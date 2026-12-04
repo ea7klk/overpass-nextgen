@@ -60,3 +60,75 @@ def test_queue_claim_returns_due_items(conn, config):
         cur.execute("INSERT INTO enrichment_queue (key, version, first_seen) VALUES ('way:1', 3, 5)")
     conn.commit()
     assert claim(conn) == ("way:1", 3)
+
+
+def test_ingest_alone_never_calls_the_osm_api(conn, config, monkeypatch):
+    """Ingestion depends only on planet.osm, which is the sanctioned bulk path.
+
+    This is what allows the pipeline to be enabled before the OWG has answered:
+    diffs are applied, and any root needing enrichment is queued rather than
+    fetched. If this test ever fails, enabling ingest would start making
+    unsanctioned API calls.
+    """
+    import shutil
+    from pathlib import Path
+    from overpass_nextgen.db import set_state, get_state
+    from overpass_nextgen.fetch import RemoteState
+
+    set_state(conn, 100, "2026-01-01T00:00:00Z"); conn.commit()
+    cfg, state_dir = config
+    fixture = Path("tests/fixtures/radio-way.osc")
+
+    monkeypatch.setattr("overpass_nextgen.worker.fetch_state",
+                        lambda *a, **k: RemoteState(101, "2026-01-01T00:01:00Z"))
+
+    def fake_diff(base, seq, dest, timeout=30):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(fixture, dest)
+        return dest
+    monkeypatch.setattr("overpass_nextgen.worker.fetch_diff", fake_diff)
+
+    def explode(*a, **k):
+        raise AssertionError("ingest made an OSM API call")
+    monkeypatch.setattr("overpass_nextgen.resolve.ApiClient._transport", explode)
+    monkeypatch.setattr("urllib.request.urlopen", explode)
+
+    out = ingest_once(conn, cfg, state_dir)          # no resolver, as in mode=ingest
+    assert out is not None
+    assert get_state(conn)[0] == 101, "cursor advanced without the API"
+    # node 9 is a tagged node with no references, so it needs nothing and is
+    # applied immediately. way 100 references three absent nodes, so it is
+    # queued rather than fetched.
+    assert out.applied == ["node:9"]
+    assert out.queued == ["way:100"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM enrichment_queue")
+        assert cur.fetchone()[0] == 1
+
+
+def test_mode_comes_from_environment(monkeypatch, tmp_path):
+    import overpass_nextgen.worker as w
+    from types import SimpleNamespace
+    monkeypatch.setenv("WORKER_MODE", "ingest")
+    monkeypatch.setenv("WORKER_ENABLED", "1")
+    cfg = SimpleNamespace(state_dir=tmp_path, request_interval_seconds=10,
+                          database_url="x", osm_api_base="x", osm_api_user_agent="x",
+                          osm_api_referer="x", osm_api_max_connections=2,
+                          osm_api_batch_size=500, http_timeout_seconds=30,
+                          tag_key_prefix="p", minute_base_url="x")
+    monkeypatch.setattr(w, "load_config", lambda p: cfg)
+    seen = {}
+    monkeypatch.setattr(w, "apply_schema", lambda conn: None)
+    def fake_connect(url):
+        seen["connected"] = True
+        raise RuntimeError("stop")
+    monkeypatch.setattr(w, "connect", fake_connect)
+    with pytest.raises(RuntimeError, match="stop"):
+        w.run(None, "x.json", once=True)
+    assert seen.get("connected"), "run() proceeded past the gate"
+
+def test_invalid_mode_is_rejected(monkeypatch):
+    import overpass_nextgen.worker as w
+    monkeypatch.setenv("WORKER_MODE", "everything")
+    with pytest.raises(ValueError, match="WORKER_MODE"):
+        w.run(None, "x.json", once=True)

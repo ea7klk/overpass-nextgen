@@ -139,7 +139,12 @@ spec:
           valueFrom:
             secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
         - name: WORKER_ENABLED
-          value: "0"
+          value: "1"
+        # ingest only: applies diffs from planet.osm, which is the sanctioned
+        # bulk path. Roots needing enrichment are queued, not fetched, so no
+        # OSM API request is made. Switch to "all" once the OWG has answered.
+        - name: WORKER_MODE
+          value: "ingest"
         resources:
           requests: {cpu: 100m, memory: 256Mi}
           limits: {memory: 1Gi}

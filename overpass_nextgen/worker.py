@@ -128,8 +128,11 @@ def _timestamp(conn) -> str:
     return get_state(conn)[1].strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def run(mode: str, config_path: Path, once: bool = False) -> int:
+def run(mode: str | None, config_path: Path, once: bool = False) -> int:
     import os
+    mode = mode or os.environ.get("WORKER_MODE", "all")
+    if mode not in ("ingest", "resolve", "all"):
+        raise ValueError(f"WORKER_MODE must be ingest, resolve or all, got {mode!r}")
     if os.environ.get("WORKER_ENABLED", "1") != "1" and not once:
         # Sleep rather than exit: an exiting container restarts forever and
         # shows as CrashLoopBackOff, which hides the real state from operators.
@@ -187,7 +190,8 @@ def run(mode: str, config_path: Path, once: bool = False) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--mode", default="all", choices=("ingest", "resolve", "all"))
+    parser.add_argument("--mode", default=None, choices=("ingest", "resolve", "all"),
+                        help="defaults to $WORKER_MODE, then 'all'")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)

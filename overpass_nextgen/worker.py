@@ -92,7 +92,7 @@ def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int
         _backoff(conn, key, exc); conn.commit()
         return False
     result = apply_diff(conn, config.tag_key_prefix, objects, _sequence(conn),
-                        _timestamp(conn), resolve=None)
+                        _timestamp(conn), resolve=None, target=key)
     _dequeue(conn, key); conn.commit()
     LOG.info("resolved %s: applied=%s queued=%s", key, result.applied, result.queued)
     return True

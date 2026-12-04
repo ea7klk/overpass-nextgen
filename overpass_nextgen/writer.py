@@ -320,6 +320,7 @@ def apply_diff(
     sequence: int,
     timestamp: str,
     resolve: Resolver | None = None,
+    target: str | None = None,
 ) -> ApplyResult:
     """Apply one diff. Either the whole thing lands or none of it does.
 
@@ -341,17 +342,43 @@ def apply_diff(
     existing = _existing_keys(conn, live_keys)
     referenced = _referenced_keys(conn, live_keys)
     needed_by_roots = {r for o in candidate_roots for r in o.refs}
+    # ``target`` is the object the caller explicitly resolved. Its whole
+    # closure within the payload is writable, even when nothing in the database
+    # references it yet: a queued dependency's payload carries no root, so the
+    # boundary rule alone would discard the entire answer and the queue entry
+    # would be retried forever, one API call at a time.
+    wanted = set()
+    if target is not None:
+        payload = {o.key: o for o in objects if o.action != "delete"}
+        wanted = {target}
+        frontier = [target]
+        while frontier:
+            current = payload.get(frontier.pop())
+            for ref in (current.refs if current is not None else ()):
+                if ref in payload and ref not in wanted:
+                    wanted.add(ref)
+                    frontier.append(ref)
+
     candidates_to_write: list[DiffObject] = [
         o for o in objects
         if o.action != "delete"
         and o not in candidate_roots
-        and (o.key in existing or o.key in referenced or o.key in needed_by_roots)
+        and (o.key in existing or o.key in referenced or o.key in needed_by_roots
+             or o.key in wanted)
     ]
 
-    # What already exists, so completeness can be judged without writing first.
-    probe = sorted({r for o in candidate_roots for r in o.refs}
-                   | {r for o in candidates_to_write for r in o.refs})
-    will_exist: set[str] = set(probe) - set(missing_refs(conn, probe))
+    # What will exist after this diff, so completeness can be judged without
+    # writing first. A ref satisfied by an object in this same payload must not
+    # be looked up in the database: it is not there yet, and treating it as
+    # missing drops the object that needed it and re-queues it on every pass --
+    # an enrichment loop that never converges while spending an API call a
+    # minute. The ordered write loop below adds each object's key as it lands,
+    # so an object that is itself dropped still fails its dependents.
+    payload_keys = {o.key for o in candidates_to_write}
+    referenced_anywhere = ({r for o in candidate_roots for r in o.refs}
+                           | {r for o in candidates_to_write for r in o.refs})
+    from_db = sorted(referenced_anywhere - payload_keys)
+    will_exist: set[str] = (set(from_db) - set(missing_refs(conn, from_db)))
 
     # Roots may need enrichment. A failure here is transient: hold and retry.
     roots_needing_fetch: list[DiffObject] = []

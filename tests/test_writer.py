@@ -34,8 +34,9 @@ def relation(i, members, tags=None, action="modify", version=1):
                       element=xml.encode())
 
 
-def apply(conn, objects, seq=1, resolve=None):
-    return apply_diff(conn, PREFIX, objects, seq, "2026-01-01T00:00:00Z", resolve=resolve)
+def apply(conn, objects, seq=1, resolve=None, target=None):
+    return apply_diff(conn, PREFIX, objects, seq, "2026-01-01T00:00:00Z",
+                      resolve=resolve, target=target)
 
 
 def seed(conn, refs=(1,), seq=1):
@@ -436,3 +437,28 @@ def test_relation_short_of_its_member_rows_gets_no_geometry(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT geom, bbox FROM osm_relation WHERE id=400")
         assert cur.fetchone() == (None, None)
+
+
+def test_dependency_way_whose_nodes_arrive_with_it_is_written(conn):
+    """A resolved payload carries the object and its refs in one go.
+
+    Judging completeness against the database alone marks those refs missing,
+    so the way is dropped and re-queued on every pass -- the enrichment loop
+    never converges and spends an API call per minute doing it.
+    """
+    apply(conn, [relation(50, [("way", 20)], {"communication:amateur_radio:pota": "X"})],
+          seq=1, resolve=lambda m: [])
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO enrichment_queue (key, version, first_seen)"
+                    " VALUES ('way:20', 1, 1)")
+    conn.commit()
+
+    # exactly what /way/20/full returns: the way and its nodes together, with
+    # no root in the payload because the request was for a dependency
+    r = apply(conn, [way(20, [1, 2]), node(1, 50.0, 7.0), node(2, 50.1, 7.1)],
+              seq=2, target="way:20")
+
+    assert r.queued == [], "a complete payload must not re-queue"
+    with conn.cursor() as cur:
+        cur.execute("SELECT node_count, ST_NPoints(geom) FROM osm_way WHERE id=20")
+        assert cur.fetchone() == (2, 2)

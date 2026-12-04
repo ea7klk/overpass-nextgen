@@ -102,7 +102,7 @@ class ApiClient:
             {
                 "endpoint": self._endpoint_name(path),
                 "status": status,
-                "bytes": size,
+                "nbytes": size,
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "outcome": outcome,
             }

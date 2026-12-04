@@ -16,6 +16,10 @@ import psycopg
 
 COLUMNS = ("requested_at", "endpoint", "status", "bytes", "duration_ms", "outcome")
 
+# record() takes exactly the keys ApiClient reports, so the worker can splat the
+# reporter's entry straight in. Renaming one side silently breaks the volume
+# accounting the OWG email promises, and the worker swallows the TypeError.
+
 
 def record(
     conn: psycopg.Connection,

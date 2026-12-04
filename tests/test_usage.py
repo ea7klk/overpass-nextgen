@@ -36,7 +36,7 @@ def test_every_request_is_recorded(conn):
     assert len(recorded) == 1
     assert recorded[0]["endpoint"] == "nodes"
     assert recorded[0]["status"] == 200
-    assert recorded[0]["bytes"] > 0
+    assert recorded[0]["nbytes"] > 0
 
 @requires_db
 def test_failures_are_recorded_with_outcome(conn):
@@ -124,3 +124,37 @@ def test_empty_database_reports_zero_not_error(conn):
     s = summary(conn)
     assert s["total"]["requests"] == 0
     assert s["min_gap_seconds"] is None
+
+
+def test_request_report_entry_feeds_record_directly(conn):
+    """The reporter's entry must be accepted by record() without translation.
+
+    It is not: the reporter emits "bytes" and record() takes "nbytes". The
+    worker wraps the call in a bare except so the TypeError is swallowed and
+    request_log stays empty -- the volume the OWG email promises to report would
+    have been silently unavailable, and nothing failed loudly enough to notice.
+    """
+    from overpass_nextgen.resolve import ApiClient
+    from overpass_nextgen.limiter import SpacedLimiter
+    from tests.test_resolve import NODE_XML
+
+    class Client(ApiClient):
+        def _transport(self, url):
+            return NODE_XML
+
+    captured = []
+    c = Client(base_url="https://api.example.org/api/0.6", user_agent="t",
+               referer="https://example.org",
+               limiter=SpacedLimiter(10.0, clock=lambda: 0.0, sleep=lambda s: None),
+               on_request=captured.append)
+    c.batch("node", [1, 2])
+
+    assert captured, "the client must report its requests"
+    entry = captured[0]
+    # exact call shape the worker uses
+    record(conn, **entry)
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT endpoint, status, bytes, outcome FROM request_log")
+        row = cur.fetchone()
+    assert row[0] == "nodes" and row[1] == 200 and row[2] > 0 and row[3] == "ok"

@@ -9,7 +9,7 @@ once the schema exists.
 | --- | --- | --- |
 | 01 | PostGIS schema and configuration | — |
 | 02 | Diff ingestion and root extraction | 01 |
-| 03 | Enrichment resolver (OSM API) | 01 |
+| 03 | Enrichment resolver (OSM API) | 01, plus external gate #9 |
 | 04 | Writer: transaction, completeness, deletion, cursor | 02, 03 |
 | 05 | Propagation, demotion, and dependency collection | 04 |
 | 06 | Bootstrap from the planet PBF | 04 |
@@ -35,6 +35,10 @@ Recorded here so they are not relitigated during implementation:
 | OSM API use for read-only enrichment | **not yet sanctioned.** OWG must be contacted before #03 is implemented. See `../policy-compliance.md` §3 |
 
 ## External gates
+
+Issue **#03 is also blocked by GitHub issue #9**, which has no brief here: it is
+the OSMF Operations Working Group contact. It carries no code, so a local brief
+would be ceremony — the gate is an email and an answer.
 
 Issue **#03 is blocked on an answer from the OSMF Operations Working Group.**
 OSM's API Usage Policy says the editing API is "not for read-only purposes or

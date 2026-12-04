@@ -393,8 +393,13 @@ def apply_diff(
     # Roots may need enrichment. A failure here is transient: hold and retry.
     # The resolver's output is *not* treated as available here: whether it can
     # actually be written is decided below, together with everything else.
+    # For the fetch decision only: a ref carried by this payload counts as
+    # answerable, because the fetch is what produced it. Whether it can actually
+    # be written is still decided by the fixed-point loop below.
+    available_for_fetch: set[str] = set(will_exist) | payload_keys
+
     for obj in candidate_roots:
-        missing = [r for r in obj.refs if r not in will_exist]
+        missing = [r for r in obj.refs if r not in available_for_fetch]
         if not missing:
             candidates_to_write.append(obj)
             continue
@@ -408,6 +413,7 @@ def apply_diff(
             hold(conn, obj.key, sequence, f"{type(exc).__name__}: {exc}")
             continue
         candidates_to_write.extend(resolved)
+        available_for_fetch.update(o.key for o in resolved)
         candidates_to_write.append(obj)
 
     # Decide what is writable against what will actually exist.

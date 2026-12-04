@@ -132,3 +132,96 @@ def test_invalid_mode_is_rejected(monkeypatch):
     monkeypatch.setenv("WORKER_MODE", "everything")
     with pytest.raises(ValueError, match="WORKER_MODE"):
         w.run(None, "x.json", once=True)
+
+
+# --- resolve_one must not throw work away --------------------------------
+
+class StubClient:
+    """Only what resolve_one touches."""
+
+    def __init__(self, objects):
+        self.objects = objects
+        self.calls = []
+
+    def full(self, kind, object_id):
+        self.calls.append((kind, object_id))
+        return list(self.objects)
+
+
+def _state(conn):
+    from overpass_nextgen.db import set_state
+    set_state(conn, 1, "2026-01-01T00:00:00Z")
+    conn.commit()
+
+
+def _queue(conn, key, version=1):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO enrichment_queue (key, version, first_seen)"
+                    " VALUES (%s, %s, 1) ON CONFLICT (key) DO NOTHING", (key, version))
+    conn.commit()
+
+
+def _queued(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT key FROM enrichment_queue ORDER BY key")
+        return [r[0] for r in cur.fetchall()]
+
+
+def test_unfinished_resolution_stays_queued(conn, config):
+    """apply_diff re-queues what it could not write; dequeuing would erase that.
+
+    The queue entry is deleted unconditionally after the apply, so an object
+    that was resolved but still could not be written -- because its members are
+    themselves missing -- was silently abandoned and never retried.
+    """
+    from overpass_nextgen.worker import resolve_one
+    from tests.test_writer import relation
+
+    _state(conn)
+    _queue(conn, "relation:60", version=1)
+    # the relation resolves, but its member way does not exist anywhere
+    client = StubClient([relation(60, [("way", 999)])])
+
+    resolve_one(conn, config[0], "relation:60", 1, client)
+
+    assert _queued(conn) == ["relation:60"], "outstanding work must remain queued"
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM osm_relation WHERE id = 60")
+        assert cur.fetchone()[0] == 0
+
+
+def test_resolution_still_runs_when_a_newer_version_is_present(conn, config):
+    """A newer row is not evidence that the object is complete.
+
+    Diffs update relations without necessarily restoring a member that went
+    missing, so skipping the fetch on version alone leaves the object short of
+    its own member_count forever.
+    """
+    from overpass_nextgen.worker import resolve_one
+    from tests.test_writer import relation
+
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO osm_relation (id, version, member_count, retained)"
+                    " VALUES (60, 9, 1, true)")
+        cur.execute("INSERT INTO relation_member (rel_id,pos,type,ref) VALUES (60,0,'w',999)")
+    conn.commit()
+    _state(conn)
+    _queue(conn, "relation:60", version=1)
+
+    client = StubClient([relation(60, [("way", 10)], {"communication:amateur_radio:pota": "X"})])
+    resolve_one(conn, config[0], "relation:60", 1, client)
+
+    assert client.calls == [("relation", 60)], "the fetch must still happen"
+
+
+def test_finished_resolution_leaves_the_queue_empty(conn, config):
+    from overpass_nextgen.worker import resolve_one
+    from tests.test_writer import way, node
+
+    _state(conn)
+    _queue(conn, "way:10", version=1)
+    client = StubClient([way(10, [1], {"communication:amateur_radio:pota": "X"}),
+                         node(1, 50.0, 7.0)])
+    resolve_one(conn, config[0], "way:10", 1, client)
+
+    assert _queued(conn) == []

@@ -77,12 +77,10 @@ def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int
     object_id = int(raw_id)
     with conn.cursor() as cur:
         cur.execute("SELECT 1")          # ensure the session is live
-    current = _current_version(conn, kind, object_id)
-    if current is not None and current > version:
-        # A newer version landed while this was queued; the work is obsolete.
-        _dequeue(conn, key); conn.commit()
-        LOG.info("discarded stale queue entry %s (v%s < v%s)", key, version, current)
-        return True
+    # No stale-version shortcut. A newer row is not evidence the object is
+    # complete: diffs update relations without restoring a member that went
+    # missing, so the object stays short of its own member_count and skipping
+    # the fetch leaves it unmeasurable for good. The fetch is one request.
     try:
         # One call, one object and its immediate members. Anything still
         # missing is queued by the writer and fetched in its own call, so the
@@ -96,8 +94,14 @@ def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int
         return False
     result = apply_diff(conn, config.tag_key_prefix, objects, _sequence(conn),
                         _timestamp(conn), resolve=None, target=key)
+    if key in result.queued:
+        # apply_diff could not write it and has queued it again. Deleting the
+        # row here would erase that fresh entry and abandon the work silently.
+        conn.commit()
+        LOG.info("still incomplete %s: %s", key, result.queued)
+        return False
     _dequeue(conn, key); conn.commit()
-    LOG.info("resolved %s: applied=%s queued=%s", key, result.applied, result.queued)
+    LOG.info("resolved %s: applied=%s", key, result.applied)
     return True
 
 

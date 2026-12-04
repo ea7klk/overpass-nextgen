@@ -25,6 +25,7 @@ from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
 from .limiter import SpacedLimiter
 from .parse import parse_diff
 from .resolve import ApiClient, resolver_for
+from .usage import record as record_request
 from .writer import apply_diff, hold, rebuild_geometry, rebuild_relation_geometry
 
 LOG = logging.getLogger("overpass_nextgen")
@@ -140,6 +141,15 @@ def run(mode: str, config_path: Path, once: bool = False) -> int:
     conn = connect(config.database_url)
     apply_schema(conn)
     limiter = SpacedLimiter(config.request_interval_seconds)
+    def on_request(entry: dict) -> None:
+        """Persist usage. The OWG email promises this volume is reportable."""
+        try:
+            record_request(conn, **entry)
+            conn.commit()
+        except Exception:  # a logging failure must never stop enrichment
+            LOG.exception("could not record request usage")
+            conn.rollback()
+
     client = ApiClient(
         base_url=config.osm_api_base,
         user_agent=config.osm_api_user_agent,
@@ -148,6 +158,7 @@ def run(mode: str, config_path: Path, once: bool = False) -> int:
         max_connections=config.osm_api_max_connections,
         batch_size=config.osm_api_batch_size,
         timeout=config.http_timeout_seconds,
+        on_request=on_request,
     )
     try:
         while True:

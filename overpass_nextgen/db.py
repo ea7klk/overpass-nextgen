@@ -19,6 +19,7 @@ _TABLES = (
     "replication_state",
     "enrichment_queue",
     "held_root",
+    "request_log",
 )
 
 

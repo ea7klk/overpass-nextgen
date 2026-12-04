@@ -45,6 +45,9 @@ class ApiClient:
     batch_size: int = 500
     timeout: int = 30
     sleep: Callable[[float], None] = time.sleep
+    # Called with one dict per request, success or failure. Wire it to
+    # usage.record; the OWG email promises the volume is reportable.
+    on_request: Callable[[dict], None] | None = None
 
     def _transport(self, url: str) -> bytes:
         """Perform the request. The only replaceable part; the limiter and the
@@ -69,10 +72,41 @@ class ApiClient:
         except urllib.error.URLError as exc:
             raise ResolveError(f"network error for {url}: {exc.reason}") from exc
 
+    def _endpoint_name(self, path: str) -> str:
+        """A stable label for reporting: 'nodes', 'ways', 'relation/full'."""
+        head = path.split("?", 1)[0]
+        parts = [p for p in head.split("/") if p]
+        if len(parts) >= 2 and parts[1] == "full":
+            return f"{parts[0]}/full"
+        return parts[0] if parts else "unknown"
+
     def _get(self, path: str) -> bytes:
         self.limiter.acquire()          # every request, including retries
         url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
-        return self._transport(url)
+        started = time.monotonic()
+        try:
+            payload = self._transport(url)
+        except RefNotFound as exc:
+            self._report(path, 404, 0, started, "not_found")
+            raise
+        except ResolveError as exc:
+            self._report(path, 0, 0, started, "error")
+            raise
+        self._report(path, 200, len(payload), started, "ok")
+        return payload
+
+    def _report(self, path: str, status: int, size: int, started: float, outcome: str) -> None:
+        if self.on_request is None:
+            return
+        self.on_request(
+            {
+                "endpoint": self._endpoint_name(path),
+                "status": status,
+                "bytes": size,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "outcome": outcome,
+            }
+        )
 
     def _parse(self, payload: bytes) -> list[DiffObject]:
         root = ET.fromstring(payload)

@@ -93,6 +93,7 @@ Fleet manages this through workspace `ea7klk`, path `fleet/radio-overpass-next`.
 | --- | --- |
 | `overpass-next-postgis` | StatefulSet, PostGIS 16/3.4, `retained-local-path` PVC |
 | `overpass-next-shim` | 1 replica, `/api/interpreter` at `overpass-next.ea7klk.es` |
+| usage dashboard | `/dashboard` — OSM API request volume, with CSV export |
 | `overpass-next-worker` | 1 replica, idling until `WORKER_ENABLED=1` |
 
 The database password is a SealedSecret; `database_config` names it as

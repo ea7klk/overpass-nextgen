@@ -13,9 +13,11 @@ from typing import Any
 
 import psycopg
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from ..db import get_state
+from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
+from . import dashboard
 from .parser import QueryError, parse
 from . import sql as sqlmod
 
@@ -159,6 +161,42 @@ def create_app(database_url: str) -> FastAPI:
             return PlainTextResponse("ok")
         except Exception:
             return PlainTextResponse("database unavailable", status_code=503)
+
+    def _usage():
+        with connect() as conn:
+            return usage_summary(conn), daily_usage(conn), recent_usage(conn, limit=500)
+
+    @app.get("/dashboard")
+    async def dashboard_page():
+        try:
+            summary, per_day, rows = _usage()
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+        return HTMLResponse(dashboard.render(summary, per_day, rows))
+
+    @app.get("/api/usage")
+    async def usage_json():
+        try:
+            summary, per_day, _ = _usage()
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+        return JSONResponse({"summary": summary, "daily": per_day})
+
+    @app.get("/api/usage.json")
+    async def usage_json_alias():
+        return await usage_json()
+
+    @app.get("/api/usage.csv")
+    async def usage_csv():
+        try:
+            _, _, rows = _usage()
+        except psycopg.Error:
+            return PlainTextResponse("database unavailable", status_code=503)
+        return PlainTextResponse(
+            as_csv(rows),
+            headers={"Content-Disposition": 'attachment; filename="osm-api-usage.csv"'},
+            media_type="text/csv",
+        )
 
     @app.get("/api/status")
     async def status():

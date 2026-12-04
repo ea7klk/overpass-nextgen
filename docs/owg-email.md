@@ -71,12 +71,25 @@ preferred for relations because it returns the whole closure in one request.
   browsing context.
 - **Exponential backoff** on 429 and 5xx, honouring `Retry-After`. No tight
   retry loops.
-- **Volume logging**, so I can show you actual usage if you ask.
+- **Volume logging**, so I can show you actual usage if you ask. Every request is
+  recorded and published at <https://overpass-next.ea7klk.es/dashboard>, with a
+  CSV export at <https://overpass-next.ea7klk.es/api/usage.csv>. It logs
+  successes and failures alike, since a failed request still uses capacity.
 - No automated submission of website forms.
 
 At roughly 7 requests a day, average response size around 50 KiB (a way is
 ~2 KiB, a relation closure 100 KiB–2 MB), the total is on the order of **a few
 hundred KiB per day**.
+
+## Verifying this yourself
+
+The dashboard at <https://overpass-next.ea7klk.es/dashboard> is generated from the
+log, not maintained by hand. It reports total requests, bytes received, mean
+latency, per-endpoint breakdown, and — relevant to the interval I describe above —
+the smallest gap observed between consecutive requests. If that number were
+below ten seconds, the page would say so.
+
+The CSV export is there because you may prefer a file to a web page.
 
 ## The question
 

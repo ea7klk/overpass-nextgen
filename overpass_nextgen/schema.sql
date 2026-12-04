@@ -69,6 +69,18 @@ CREATE TABLE IF NOT EXISTS enrichment_queue (
   last_error  text
 );
 
+-- Every outbound OSM API request. The OWG email promises this exists.
+CREATE TABLE IF NOT EXISTS request_log (
+  id          bigserial PRIMARY KEY,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  endpoint    text NOT NULL,
+  status      int  NOT NULL,
+  bytes       int  NOT NULL,
+  duration_ms int  NOT NULL,
+  outcome     text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS request_log_time ON request_log (requested_at DESC);
+
 CREATE TABLE IF NOT EXISTS held_root (
   key        text PRIMARY KEY,
   since      bigint NOT NULL,

@@ -1,0 +1,111 @@
+"""A one-page usage report.
+
+Exists because the OWG email promises "volume logging, so I can show you actual
+usage if you ask". The audience is a person reading it once and possibly
+pasting a CSV into an email, so: no JavaScript, no external assets, no build
+step, and the numbers stated in words as well as drawn.
+"""
+
+from __future__ import annotations
+
+import html
+
+STYLE = """
+body{font:15px/1.5 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#123}
+h1{font-size:1.4rem;margin-bottom:.2rem}
+h2{font-size:1.05rem;margin-top:2rem;border-bottom:1px solid #dde;padding-bottom:.2rem}
+.sub{color:#567;margin-top:0}
+table{border-collapse:collapse;width:100%;margin-top:.5rem}
+th,td{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #eef}
+th{font-weight:600;color:#345}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.big{font-size:2rem;font-weight:600}
+.good{color:#1a7f37}.warn{color:#9a6700}
+.bar{background:#4a7;height:.7rem;display:block;min-width:2px}
+.empty{padding:1rem;background:#f6f8fa;border-radius:4px}
+footer{margin-top:3rem;color:#789;font-size:.85rem}
+a{color:#0645ad}
+"""
+
+
+def _fmt_bytes(n: int) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n} B"
+
+
+def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
+    esc = html.escape
+    total = summary["total"]["requests"]
+    e = [f"<!doctype html><html lang=en><head><meta charset=utf-8>",
+         "<title>OSM API usage</title>", f"<style>{STYLE}</style></head><body>",
+         "<h1>OSM API usage</h1>",
+         '<p class=sub>Every outbound request from this service to '
+         '<code>api.openstreetmap.org</code>, recorded as it is made.</p>"']
+
+    if total == 0:
+        e.append('<p class=empty>No requests recorded yet. The worker is either '
+                 'idling or has needed no enrichment since it started. The table '
+                 'fills as soon as the first lookup happens.</p>')
+    else:
+        e.append("<h2>Total</h2>")
+        e.append(f'<p><span class=big>{total}</span> requests, '
+                 f'{_fmt_bytes(summary["total"]["bytes"])} received, since '
+                 f'{esc(summary["first_request"] or "start")}.</p>')
+        e.append("<table><tr><th>Window<th class=n>Requests<th class=n>Bytes"
+                 "<th class=n>Mean latency</tr>")
+        for label, key in (("Last 24 hours", "last_24h"), ("Last 7 days", "last_7d"),
+                           ("Last 30 days", "last_30d"), ("All time", "total")):
+            w = summary[key]
+            latency = f'{w["mean_duration_ms"]} ms' if w["mean_duration_ms"] else "-"
+            e.append(f'<tr><td>{label}<td class=n>{w["requests"]}'
+                     f'<td class=n>{_fmt_bytes(w["bytes"])}<td class=n>{latency}</tr>')
+        e.append("</table>")
+
+        gap = summary.get("min_gap_seconds")
+        if gap is not None:
+            ok = gap >= 9.5
+            verdict = ("in line with the 10-second floor"
+                       if ok else "BELOW the 10-second floor")
+            e.append(f'<p>Smallest gap between consecutive requests: '
+                     f'<strong class={"good" if ok else "warn"}>{gap:.1f}s</strong> '
+                     f'&mdash; {verdict}.</p>')
+
+    if daily:
+        e.append("<h2>Requests per day</h2><table><tr><th>Day<th class=n>Requests"
+                 "<th class=n>Bytes<th></tr>")
+        busiest = max(d["requests"] for d in daily) or 1
+        for row in daily:
+            width = int(100 * row["requests"] / busiest)
+            e.append(f'<tr><td>{esc(row["day"])}<td class=n>{row["requests"]}'
+                     f'<td class=n>{_fmt_bytes(row["bytes"])}'
+                     f'<td><span class=bar style="width:{width}%"></span></tr>')
+        e.append("</table>")
+
+    if recent:
+        e.append("<h2>By endpoint</h2><table><tr><th>Endpoint<th class=n>Requests"
+                 "<th class=n>Bytes</tr>")
+        for name, row in sorted(summary["by_endpoint"].items(),
+                                key=lambda kv: -kv[1]["requests"]):
+            e.append(f'<tr><td>{esc(name)}<td class=n>{row["requests"]}'
+                     f'<td class=n>{_fmt_bytes(row["bytes"])}</tr>')
+        e.append("</table>")
+
+        e.append("<h2>Most recent</h2><table><tr><th>Time<th>Endpoint"
+                 "<th class=n>Status<th class=n>Bytes<th class=n>Duration</tr>")
+        for row in recent[:50]:
+            e.append(f'<tr><td>{esc(str(row["timestamp"]))}'
+                     f'<td>{esc(str(row["endpoint"]))}'
+                     f'<td class=n>{row["status"]}'
+                     f'<td class=n>{row["bytes"]}'
+                     f'<td class=n>{row["duration_ms"]} ms</tr>')
+        e.append("</table>")
+
+    e.append("<footer>Raw data: <a href=/api/usage.json>/api/usage.json</a> &middot; "
+             "<a href=/api/usage.csv>/api/usage.csv</a> (CSV export for pasting into "
+             "correspondence). Requests are spaced at least 10 seconds apart by "
+             "design; see the policy notes in the project repository.</footer>")
+    e.append("</body></html>")
+    return "".join(e)

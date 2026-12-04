@@ -148,3 +148,27 @@ def test_incremental_collect_cascades_relation_to_way_to_node(conn):
     assert result["ways"] == 1
     assert result["nodes"] == 2
     assert counts(conn)["osm_node"] == 1, "N5 kept by retained W9"
+
+
+def test_sweep_counts_dangling_relation_members(conn):
+    """A member row pointing at an object we do not hold is a dangling ref.
+
+    relation_member.ref is polymorphic (type + ref), so no foreign key can
+    enforce it. Deleting a way without clearing its member rows is silent
+    otherwise -- which is exactly what happened once.
+    """
+    import psycopg
+    from tests.test_writer import apply, way, node
+    from overpass_nextgen.collect import sweep
+
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1), node(2)])
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO osm_relation (id, member_count, retained) VALUES (70,1,false)")
+        cur.execute("INSERT INTO relation_member (rel_id,pos,type,ref) VALUES (70,0,'w',10)")
+        cur.execute("INSERT INTO relation_member (rel_id,pos,type,ref) VALUES (70,1,'w',999)")
+    conn.commit()
+
+    out = sweep(conn)
+    assert out["dangling_relation_members"] == 1
+    assert out["dangling_node_refs"] == 0

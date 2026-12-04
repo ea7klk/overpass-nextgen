@@ -184,12 +184,58 @@ def rebuild_geometry(conn: psycopg.Connection, way_ids: Sequence[int] | None = N
         return cur.rowcount or 0
 
 
+def _relation_ids_with_ancestors(conn: psycopg.Connection, rel_ids: Sequence[int]) -> list[int]:
+    """The given relations plus every relation containing them, transitively.
+
+    A superroute holds no nodes or ways of its own, so the only way its extent
+    changes is through a member relation. Rebuilding just the relations named by
+    a diff would leave every ancestor holding a stale bbox.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            WITH RECURSIVE up(id) AS (
+                SELECT unnest(%s::bigint[])
+                UNION
+                SELECT m.rel_id FROM relation_member m
+                JOIN up ON m.type = 'r' AND m.ref = up.id
+            )
+            SELECT id FROM up
+            """,
+            (list(rel_ids),),
+        )
+        return [r[0] for r in cur.fetchall()]
+
+
 def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] | None = None) -> int:
-    if rel_ids is not None and not rel_ids:
-        return 0
-    clause = "WHERE rm.rel_id = ANY(%s)" if rel_ids is not None else ""
-    params = (list(rel_ids),) if rel_ids is not None else ()
-    sql = f"""
+    """Recompute relation centres and extents from all their members.
+
+    Members may be nodes, ways or other relations, so this is a fixed point
+    rather than one pass: a superroute cannot be measured until its routes have
+    been. Within a pass Postgres sees the pre-statement snapshot, which is why
+    the loop exists.
+
+    A relation is measured only when *every* member resolves with a geometry.
+    Measuring the subset that happens to resolve would give a bbox that is too
+    small, so the relation would answer some bbox queries and not others -- a
+    wrong answer, where NULL is merely an absent one. Geometry is cleared up
+    front so an object that has just become incomplete stops being served.
+    """
+    if rel_ids is not None:
+        if not rel_ids:
+            return 0
+        ids: list[int] | None = _relation_ids_with_ancestors(conn, rel_ids)
+    else:
+        ids = None
+
+    scope = "" if ids is None else "AND rm.rel_id = ANY(%s)"
+    params: tuple = () if ids is None else (list(ids),) * 3
+
+    clear = "UPDATE osm_relation SET geom = NULL, bbox = NULL"
+    if ids is not None:
+        clear += " WHERE id = ANY(%s)"
+
+    fill = f"""
         UPDATE osm_relation r SET geom = s.g, bbox = s.b
         FROM (
           SELECT m.rel_id, ST_Centroid(ST_Collect(m.g)) AS g,
@@ -197,20 +243,42 @@ def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] |
           FROM (
             SELECT rm.rel_id, ST_SetSRID(ST_MakePoint(n.lon, n.lat), 4326) AS g
             FROM relation_member rm JOIN osm_node n ON rm.type='n' AND n.id = rm.ref
-            {clause}
+            {scope}
             UNION ALL
             SELECT rm.rel_id, w.geom
             FROM relation_member rm JOIN osm_way w ON rm.type='w' AND w.id = rm.ref
-            WHERE w.geom IS NOT NULL {('AND rm.rel_id = ANY(%s)' if rel_ids is not None else '')}
+            WHERE w.geom IS NOT NULL {scope.replace('AND rm', 'AND rm') if scope else ''}
+            UNION ALL
+            SELECT rm.rel_id, c.bbox
+            FROM relation_member rm JOIN osm_relation c ON rm.type='r' AND c.id = rm.ref
+            WHERE c.bbox IS NOT NULL {scope}
           ) m
           GROUP BY m.rel_id
         ) s
         WHERE r.id = s.rel_id
+          AND r.geom IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM relation_member rm
+              LEFT JOIN osm_node n ON rm.type='n' AND n.id = rm.ref
+              LEFT JOIN osm_way  w ON rm.type='w' AND w.id = rm.ref
+              LEFT JOIN osm_relation c ON rm.type='r' AND c.id = rm.ref
+              WHERE rm.rel_id = r.id
+                AND (   (rm.type = 'n' AND n.id IS NULL)
+                     OR (rm.type = 'w' AND (w.id IS NULL OR w.geom IS NULL))
+                     OR (rm.type = 'r' AND (c.id IS NULL OR c.bbox IS NULL))
+                     OR rm.type NOT IN ('n','w','r'))
+          )
     """
-    full_params = params + params if rel_ids is not None else ()
+
     with conn.cursor() as cur:
-        cur.execute(sql, full_params)
-        return cur.rowcount or 0
+        cur.execute(clear, () if ids is None else (list(ids),))
+        total = 0
+        while True:
+            cur.execute(fill, params)
+            n = cur.rowcount or 0
+            if not n:
+                return total
+            total += n
 
 
 # --- queue / held ---------------------------------------------------------

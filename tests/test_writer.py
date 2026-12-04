@@ -337,3 +337,77 @@ def test_relation_whose_member_way_is_dropped_is_dropped_too(conn):
         assert cur.fetchone()[0] == 0
         cur.execute("SELECT count(*) FROM osm_relation")
         assert cur.fetchone()[0] == 0
+
+
+# --- relation geometry ---------------------------------------------------
+#
+# A relation's members may be relations (a superroute of routes). The rebuild
+# used to walk only nodes and ways, so a superroute got no geometry at all and
+# was invisible to every bbox query -- even though it was retained because it
+# carried the filter tag. The opposite mistake is worse: computing a bbox from
+# the members that happen to resolve makes the extent too small, so the
+# relation turns up in some queries and not others.
+
+def _insert_relation(conn, i, members, retained=True):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO osm_relation (id, member_count, retained) VALUES (%s,%s,%s)",
+                    (i, len(members), retained))
+        for pos, (kind, ref) in enumerate(members):
+            cur.execute("INSERT INTO relation_member (rel_id,pos,type,ref) VALUES (%s,%s,%s,%s)",
+                        (i, pos, kind, ref))
+    conn.commit()
+
+
+def test_superroute_geometry_comes_from_member_relations(conn):
+    from overpass_nextgen.writer import rebuild_relation_geometry
+
+    apply(conn, [relation(100, [("way", 10)], {"communication:amateur_radio:sota": "A"})],
+          seq=1, resolve=lambda m: [way(10, [1, 2], {"highway": "path"}),
+                                    node(1, 50.0, 7.0), node(2, 50.2, 7.4)])
+    _insert_relation(conn, 200, [("r", 100)])
+
+    rebuild_relation_geometry(conn, [200])
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT geom IS NOT NULL, bbox IS NOT NULL FROM osm_relation WHERE id=200")
+        assert cur.fetchone() == (True, True)
+
+
+def test_relation_with_a_missing_member_gets_no_geometry(conn):
+    """Never publish a bbox computed from the members that happen to resolve."""
+    from overpass_nextgen.writer import rebuild_relation_geometry
+
+    apply(conn, [relation(100, [("way", 10)], {"communication:amateur_radio:sota": "A"})],
+          seq=1, resolve=lambda m: [way(10, [1, 2], {"highway": "path"}),
+                                    node(1, 50.0, 7.0), node(2, 50.2, 7.4)])
+    _insert_relation(conn, 300, [("r", 100), ("w", 999)])   # way 999 does not exist
+
+    rebuild_relation_geometry(conn, [300])
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT geom, bbox FROM osm_relation WHERE id=300")
+        assert cur.fetchone() == (None, None)
+
+
+def test_node_move_redraws_ancestor_relation_geometry(conn):
+    """A moved node must reach the superroute two levels up."""
+    from overpass_nextgen.writer import rebuild_relation_geometry
+
+    apply(conn, [relation(100, [("way", 10)], {"communication:amateur_radio:sota": "A"})],
+          seq=1, resolve=lambda m: [way(10, [1, 2], {"highway": "path"}),
+                                    node(1, 50.0, 7.0), node(2, 50.2, 7.4)])
+    _insert_relation(conn, 200, [("r", 100)])
+    rebuild_relation_geometry(conn, [200])
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT ST_AsText(bbox) FROM osm_relation WHERE id=200")
+        before = cur.fetchone()[0]
+
+    # node 1 is a dependency of way 10, which belongs to relation 100
+    apply(conn, [node(1, 40.0, 3.0)], seq=2)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT ST_AsText(bbox) FROM osm_relation WHERE id=200")
+        after = cur.fetchone()[0]
+    assert after != before
+    assert "40" in after, "the superroute extent must cover the moved node"

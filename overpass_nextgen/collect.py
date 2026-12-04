@@ -108,6 +108,25 @@ def sweep(conn: psycopg.Connection) -> dict[str, int]:
                WHERE w.retained AND w.geom IS NULL"""
         )
         out["retained_ways_without_geometry"] = int(cur.fetchone()[0])
+        # relation_member.ref is polymorphic (type + ref), so no foreign key can
+        # enforce it: deleting a way leaves its member rows pointing at nothing
+        # unless they are cleared. This is corruption wherever it appears.
+        cur.execute(
+            """SELECT count(*) FROM relation_member m
+               LEFT JOIN osm_node n ON m.type='n' AND n.id = m.ref
+               LEFT JOIN osm_way  w ON m.type='w' AND w.id = m.ref
+               LEFT JOIN osm_relation r ON m.type='r' AND r.id = m.ref
+               WHERE (m.type='n' AND n.id IS NULL)
+                  OR (m.type='w' AND w.id IS NULL)
+                  OR (m.type='r' AND r.id IS NULL)
+                  OR m.type NOT IN ('n','w','r')"""
+        )
+        out["dangling_relation_members"] = int(cur.fetchone()[0])
+        # A retained root with no geometry is not corruption -- it is a root
+        # whose closure is still outstanding, and it is deliberately invisible
+        # rather than served with a bbox measured from the wrong member set.
+        cur.execute("SELECT count(*) FROM osm_relation r WHERE r.retained AND r.geom IS NULL")
+        out["unresolved_retained_relations"] = int(cur.fetchone()[0])
     return out
 
 

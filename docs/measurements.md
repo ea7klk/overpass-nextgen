@@ -398,3 +398,65 @@ PASS: no credit banking - idle time does not buy a burst
 The implementation reserves the slot *inside* the lock before sleeping. Sleeping
 outside the lock without reserving lets several callers wake simultaneously and
 fire together.
+
+### 14a. The floor across processes (2026-12-04)
+
+The properties above were measured inside one process, and that was the
+mistake: a per-process limiter cannot hold a floor that is a promise to a third
+party. Two processes -- a worker and a repair job -- each kept their own clock,
+interleaved, and halved the interval. The request log caught it.
+
+```
+min gap between recorded request times : 0.289 s
+repeated alternating gaps              : 3.315, 3.315, 3.316, 3.315 s
+```
+
+The `3.315 s` pattern is the signature: two limiters 3.3 s out of phase, each
+individually spacing by ten seconds.
+
+**Two real processes**, each reserving three slots from the shared `api_slot`
+row, interval 2 s for a fast test:
+
+```
+before the margin, slots spaced 2.000 s:
+  gaps: [2.061, 2.041, 2.054, 2.041, 2.051] ... min 1.997  -- under the floor
+after spacing slots 2.050 s apart:
+  gaps: [2.041, 2.000, 1.999, 2.003, 1.998] ... min 1.998  -- still under
+```
+
+Padding the *sleep* changes nothing: it shifts every caller equally, so the
+difference is unchanged. The jitter is in the gap between waking and recording
+the start, and it differs per caller. The margin has to be in the spacing.
+
+```
+slots spaced 2.050 s apart, two processes:
+  gaps: [2.061, 2.041, 2.054, 2.041, 2.051]  min 2.041
+  PASS: floor honoured
+```
+
+**In production**, first two requests through the deployed limiter:
+
+```
+22:28:56.988  nodes  125 ms
+22:29:07.029  nodes  107 ms
+gap: 10.041 s     floor 10 s
+```
+
+### 14b. The log recorded completions, not starts
+
+`request_log.requested_at` was written when the response came back. Gaps read
+off completions measure nothing useful: a 10 s download finishing at `t+10.4`
+and a quick request at `t+10.5` are 10.4 s apart in starts and 0.1 s apart in
+completions. The dashboard was reporting the second number while describing it
+as the first.
+
+The start is now recorded. Existing rows were corrected by subtracting
+`duration_ms`, which reconstructs when each request actually went out. The
+breaches they show are real and were left visible:
+
+```
+248 rows backfilled
+min start gap, all time : 0.168 s
+gaps below the floor    : 26
+most recent             : 2026-12-04T22:13:33Z  (before the fix)
+```

@@ -10,8 +10,8 @@ once the schema exists.
 | 01 | PostGIS schema and configuration | — |
 | 02 | Diff ingestion and root extraction | 01 |
 | 03 | Enrichment resolver (OSM API) | 01 |
-| 04 | Writer: transaction, completeness, cursor | 02, 03 |
-| 05 | Propagation and orphan collection | 04 |
+| 04 | Writer: transaction, completeness, deletion, cursor | 02, 03 |
+| 05 | Propagation, demotion, and dependency collection | 04 |
 | 06 | Bootstrap from the planet PBF | 04 |
 | 07 | Overpass-conforming query shim | 01 |
 | 08 | Deployment and cutover | 05, 06, 07 |

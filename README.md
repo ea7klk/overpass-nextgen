@@ -2,7 +2,9 @@
 
 A filtered OpenStreetMap dataset: **only entities tagged
 `communication:amateur_radio*`, plus every object they transitively reference**,
-kept current from minutely replication.
+and nothing that stops being reachable from a root. Kept current from minutely
+replication, in both directions — enrichment when dependencies are missing,
+collection when a root is deleted or de-tagged.
 
 Status: **design. No code yet.**
 
@@ -12,9 +14,13 @@ A minutely OSM diff is a delta. When a tagged way is edited, the diff carries th
 way with its complete `nd` list — but the nodes it points at are only present if
 they also changed in that same minute. Objects last touched in 2015 are not
 there. So every arriving tagged object has to be *tested* for missing
-dependencies and, when found, *enriched* from somewhere. Doing that without
-external Overpass (unreliable under load), without a second copy of the planet,
-and without silently serving broken geometry is the whole of this design.
+dependencies and, when found, *enriched* from somewhere. The mirror case matters
+just as much: when a root is deleted or loses its tag, the dependencies only it
+needed must go, while any still referenced by another root must stay.
+
+Doing both without external Overpass (unreliable under load), without a second
+copy of the planet, and without silently serving broken geometry is the whole of
+this design.
 
 ## Shape of the solution
 

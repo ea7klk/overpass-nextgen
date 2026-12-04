@@ -129,7 +129,7 @@ CREATE TABLE osm_way (
 CREATE INDEX osm_way_geom ON osm_way USING GIST (geom) WHERE retained;
 
 CREATE TABLE way_node (
-  way_id  bigint NOT NULL,
+  way_id  bigint NOT NULL REFERENCES osm_way(id)      ON DELETE CASCADE,
   pos     int    NOT NULL,
   node_id bigint NOT NULL,
   PRIMARY KEY (way_id, pos)
@@ -147,7 +147,7 @@ CREATE TABLE osm_relation (
 CREATE INDEX osm_relation_geom ON osm_relation USING GIST (geom) WHERE retained;
 
 CREATE TABLE relation_member (
-  rel_id bigint  NOT NULL,
+  rel_id bigint  NOT NULL REFERENCES osm_relation(id) ON DELETE CASCADE,
   pos    int     NOT NULL,
   type   char(1) NOT NULL,
   ref    bigint  NOT NULL,
@@ -405,19 +405,147 @@ SELECT DISTINCT rel_id FROM relation_member WHERE type='w' AND ref = ANY($2);
 
 Bounded depth: node → way → relation, cap 3.
 
-### Orphans
+### Deletion and orphan collection
 
-When a root is demoted or deleted:
+When a root is **deleted** in a diff, or **demoted** (loses its matching tag),
+its dependencies may no longer be needed. They must be removed if and only if
+nothing else references them. This is the mirror of enrichment and it is easy to
+get subtly wrong.
+
+#### What "needed" means
+
+An object is kept if **either**:
+
+- it is `retained` — it is a root in its own right; or
+- some retained object reaches it, directly or through the reference graph.
+
+Anything else is collected. Collecting too little leaks disk and violates the
+"only radio objects and their closures" contract. Collecting too much deletes
+data that is still in use — and `update_from_dir`/round-trip re-enrichment will
+not bring it back, because the object may never appear in a diff again.
+
+#### The cascade, measured
+
+A single-pass query over nodes is **wrong**, and so is one that ignores edges.
+Both bugs were reproduced on PostGIS 3.4.
+
+**Bug 1 — no cascade.** Two roots shared one way. Deleting the first root left
+the way (correctly) because the second still referenced it. Deleting the second
+root orphaned the way, but a nodes-only query deleted nothing:
+
+```
+after deleting R2:  nodes 6  ways 2  relations 2
+W1 still present (leak): true
+N1 still present (leak): true
+```
+
+The way leaks, and worse, its nodes leak *because* the way still references
+them.
+
+**Bug 2 — stale edges block collection.** Deleting a way without removing its
+`way_node` rows left those rows behind:
+
+```
+orphaned way_node rows for deleted W1: 2
+N1/N2 still present: 2
+```
+
+The node query then sees a reference from a way that no longer exists, and
+retains nodes forever.
+
+#### The correct order
+
+Delete in **reverse dependency order**, with relations iterated to a fixed
+point because relations may contain relations:
+
+```
+1. apply explicit deletes from the diff
+2. mark demotions: retained := false        (do not delete yet)
+3. repeat until no rows deleted:
+     delete orphaned relations
+4. delete orphaned ways
+5. delete orphaned nodes
+```
 
 ```sql
-DELETE FROM osm_node n
+-- 3. nested relations may orphan each other; iterate
+DELETE FROM osm_relation r
+WHERE NOT r.retained
+  AND NOT EXISTS (SELECT 1 FROM relation_member m
+                  WHERE m.type = 'r' AND m.ref = r.id);
+
+-- 4.
+DELETE FROM osm_way w
+WHERE NOT w.retained
+  AND NOT EXISTS (SELECT 1 FROM relation_member m
+                  WHERE m.type = 'w' AND m.ref = w.id);
+
+-- 5.
+DELETE FROM osm_node nd
+WHERE NOT nd.retained
+  AND NOT EXISTS (SELECT 1 FROM way_node wn WHERE wn.node_id = nd.id)
+  AND NOT EXISTS (SELECT 1 FROM relation_member m
+                  WHERE m.type = 'n' AND m.ref = nd.id);
+```
+
+**Edges must cascade.** `way_node.way_id` and `relation_member.rel_id` are
+declared `ON DELETE CASCADE` so deleting an object removes its edges atomically.
+Without this, bug 2 above is unavoidable and every collection pass leaves the
+database inconsistent.
+
+#### Verified behaviour
+
+On a graph with `R3(root) → R4 → W3 → {N3, N4}` plus a retained way `W9 → N5`,
+deleting `R3`:
+
+```
+relation rounds: 2      (R4 orphaned after R3 went)
+ways deleted: 1         (W3)
+nodes deleted: 2        (N3, N4)
+final: nodes 2  ways 1  relations 0
+N5 survives: true       (retained W9 needs it)
+W9 survives: true       (retained)
+```
+
+And for demotion: a retained node that is also a dependency of `W20` stayed when
+its tag was removed (`nodes deleted: 0`), and was collected only after `W20` was
+deleted (`nodes deleted: 1`).
+
+#### Explicit deletes from the diff
+
+OSM maintains referential integrity: a node cannot be deleted while a way
+references it, and a way cannot be deleted while a relation does. So an explicit
+`<delete>` in a diff is safe to apply directly — no dependent object can still
+need it.
+
+Demotion is different and is the common case for this dataset: a POTA reference
+is removed from a park without the park being deleted. That is a **modify**, not
+a delete, and it must be handled by setting `retained := false` and letting the
+cascade decide — never by deleting the object, because it may still be a
+dependency of something else.
+
+#### Daily sweep
+
+The sweep is a safety net, not the mechanism:
+
+```sql
+-- must return 0
+SELECT count(*) FROM osm_node n
 WHERE NOT n.retained
   AND NOT EXISTS (SELECT 1 FROM way_node w WHERE w.node_id = n.id)
   AND NOT EXISTS (SELECT 1 FROM relation_member m WHERE m.type='n' AND m.ref = n.id);
 ```
 
-Same batch as the delete, so the database is never briefly inconsistent. A daily
-sweep reports violations; it should always find zero.
+plus the way and relation equivalents, and a dangling-reference check:
+
+```sql
+-- must return 0
+SELECT count(*) FROM way_node wn
+LEFT JOIN osm_node n ON n.id = wn.node_id WHERE n.id IS NULL;
+```
+
+A non-zero result means the incremental logic has a bug. Alert; do not silently
+"fix" by deleting the evidence.
 
 ## 9. Bootstrap
 

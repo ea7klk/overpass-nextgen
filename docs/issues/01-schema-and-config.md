@@ -33,6 +33,11 @@ by id, never spatially. The generated Point column plus its GiST index cost
 `ST_NPoints(geom) = node_count`. This is what makes partial geometry impossible
 rather than merely discouraged.
 
+**`ON DELETE CASCADE` on both edge tables.** Deleting a way must remove its
+`way_node` rows, and deleting a relation its `relation_member` rows. Without
+this, stale edges make referenced objects look live forever and orphan
+collection silently stops working — reproduced and measured in `design.md` §8.
+
 **`held_root`.** Roots that cannot yet be completed. They are not written to the
 object tables at all; they are recorded here and retried.
 
@@ -69,6 +74,10 @@ the worker both depend on this.
 - Applying it twice is a no-op.
 - The `way_geom_complete` CHECK rejects a way with `retained = true`, geometry
   present, and `ST_NPoints(geom) <> node_count`.
+- Deleting a row from `osm_way` removes its `way_node` rows automatically
+  (`ON DELETE CASCADE`); same for `osm_relation` and `relation_member`.
+- A `SELECT count(*) FROM way_node wn LEFT JOIN osm_node n ON n.id=wn.node_id
+  WHERE n.id IS NULL` returns 0 after the cascade test.
 - A bbox count on `osm_node` uses `osm_node_root_bbox` (verify with `EXPLAIN`),
   not a sequential scan.
 - Config validation reports all missing keys in one message.

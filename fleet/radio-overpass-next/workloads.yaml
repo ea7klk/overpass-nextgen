@@ -80,7 +80,7 @@ spec:
       imagePullSecrets: [{name: registry-credentials}]
       containers:
       - name: shim
-        image: ghcr.io/ea7klk/overpass-nextgen-shim:0.1.12
+        image: ghcr.io/ea7klk/overpass-nextgen-shim:0.1.13
         imagePullPolicy: IfNotPresent
         env:
         - name: DATABASE_URL
@@ -131,7 +131,7 @@ spec:
       imagePullSecrets: [{name: registry-credentials}]
       containers:
       - name: worker
-        image: ghcr.io/ea7klk/overpass-nextgen-worker:0.1.12
+        image: ghcr.io/ea7klk/overpass-nextgen-worker:0.1.13
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "overpass_nextgen.worker", "--config", "/etc/nextgen/nextgen.json"]
         env:

@@ -249,92 +249,112 @@ def apply_diff(
     timestamp: str,
     resolve: Resolver | None = None,
 ) -> ApplyResult:
-    """Apply one diff. Either the whole thing lands or none of it does."""
+    """Apply one diff. Either the whole thing lands or none of it does.
+
+    The planning phase decides what may be written; the write phase performs it.
+    They are separated because the completeness rule needs to know what *will*
+    exist, which is only answerable after resolution and after dropping objects
+    that cannot be completed.
+    """
     result = ApplyResult()
     deleted = deletes(objects)
     candidate_roots = roots(objects, prefix)
     known_roots = _retained_keys(conn, [o.key for o in objects])
     demoted = list(demotions(objects, prefix, known_roots))
 
-    # Objects that are already dependencies must be kept current, even though
-    # they are not roots -- that is how a moved node reaches its parent way.
-    # Anything else in the diff that we do not already hold is noise from the
-    # planet-wide feed and is dropped here, at the boundary, which is the whole
-    # reason the database stays small.
+    # Boundary: keep objects we already hold or that something references, and
+    # anything a root in this diff needs. Everything else is planet-wide noise
+    # and is dropped here -- that is why the database stays small.
     live_keys = [o.key for o in objects if o.action != "delete"]
     existing = _existing_keys(conn, live_keys)
     referenced = _referenced_keys(conn, live_keys)
     needed_by_roots = {r for o in candidate_roots for r in o.refs}
-    deps: list[DiffObject] = [
+    candidates_to_write: list[DiffObject] = [
         o for o in objects
         if o.action != "delete"
         and o not in candidate_roots
         and (o.key in existing or o.key in referenced or o.key in needed_by_roots)
     ]
 
-    # Availability is tracked in memory during planning: resolved dependencies
-    # are not in the database yet, and re-reading after each upsert would be
-    # both slower and incorrect inside one transaction. It must be seeded from
-    # the whole database, not just the objects present in this diff -- most
-    # dependencies were resolved by some earlier diff and are simply not
-    # mentioned here.
-    root_refs = sorted({r for o in candidate_roots for r in o.refs})
-    absent = set(missing_refs(conn, root_refs))
-    available: set[str] = {r for r in root_refs if r not in absent}
-    pending: list[DiffObject] = []
+    # What already exists, so completeness can be judged without writing first.
+    probe = sorted({r for o in candidate_roots for r in o.refs}
+                   | {r for o in candidates_to_write for r in o.refs})
+    will_exist: set[str] = set(probe) - set(missing_refs(conn, probe))
 
+    # Roots may need enrichment. A failure here is transient: hold and retry.
+    roots_needing_fetch: list[DiffObject] = []
     for obj in candidate_roots:
-        missing = [r for r in obj.refs if r not in available]
-        if missing and resolve is not None:
-            try:
-                resolved = resolve(missing)
-            except Exception as exc:      # transient: hold and retry later
-                result.held.append(obj.key)
-                hold(conn, obj.key, sequence, f"{type(exc).__name__}: {exc}")
-                continue
-            deps.extend(resolved)
-            available.update(o.key for o in resolved)
-            missing = [r for r in obj.refs if r not in available]
-        if missing:
-            pending.append(obj)           # never written incomplete
+        missing = [r for r in obj.refs if r not in will_exist]
+        if not missing:
+            candidates_to_write.append(obj)
+            continue
+        if resolve is None:
+            roots_needing_fetch.append(obj)
+            continue
+        try:
+            resolved = resolve(missing)
+        except Exception as exc:
+            result.held.append(obj.key)
+            hold(conn, obj.key, sequence, f"{type(exc).__name__}: {exc}")
+            continue
+        candidates_to_write.extend(resolved)
+        will_exist.update(o.key for o in resolved)
+        if [r for r in obj.refs if r not in will_exist]:
+            roots_needing_fetch.append(obj)
         else:
-            deps.append(obj)
+            candidates_to_write.append(obj)
+
+    # Decide what is writable, in dependency order, against what will exist.
+    # A root is held to the same standard as a dependency: an object written
+    # with a dangling reference is invisible forever, and if it is a relation
+    # its bbox is computed from the members that do exist, so it can surface in
+    # the wrong query.
+    writable: list[DiffObject] = []
+    for obj in _ordered(candidates_to_write):
+        if obj.kind != "node" and [r for r in obj.refs if r not in will_exist]:
+            if obj.key in existing:
+                result.held.append(obj.key)          # keep the stale-but-whole version
+            # Dropping this object invalidates anything that depends on it, so
+            # its key must not linger in will_exist -- otherwise a relation
+            # whose member way was just dropped would still be written.
+            will_exist.discard(obj.key)
+            enqueue(conn, obj, sequence)
+            result.queued.append(obj.key)
+            continue
+        writable.append(obj)
+        will_exist.add(obj.key)
+
+    # Queued roots whose closure could not be completed at all.
+    for obj in roots_needing_fetch:
+        enqueue(conn, obj, sequence)
+        result.queued.append(obj.key)
+
+    writable_keys = {o.key for o in writable}
+    result.applied = [o.key for o in candidate_roots if o.key in writable_keys]
 
     # Capture what could be orphaned *before* anything is mutated: the previous
     # members of every object this diff touches. Afterwards the edge rows are
     # gone and the question is unanswerable.
-    candidates = _orphan_candidates(conn, deleted, demoted, deps, candidate_roots)
+    orphan_candidates = _orphan_candidates(conn, deleted, demoted, writable,
+                                           candidates_to_write)
 
     try:
         for obj in deleted:
             delete_object(conn, obj.kind, obj.object_id)
             result.deleted.append(obj.key)
 
-        for obj in _ordered(deps):
+        for obj in writable:
             upsert(conn, obj, prefix)
-
-        for obj in candidate_roots:
-            if obj.key in result.held:
-                continue
-            if obj in pending:
-                enqueue(conn, obj, sequence)
-                result.queued.append(obj.key)
-            else:
-                result.applied.append(obj.key)
 
         for obj in demoted:
             _set_retained(conn, obj.kind, obj.object_id, False)
             result.demoted.append(obj.key)
 
-        way_ids, rel_ids = _touched(conn, deps)
+        way_ids, rel_ids = _touched(conn, writable)
         rebuild_geometry(conn, way_ids)
         rebuild_relation_geometry(conn, rel_ids)
-        # The orphan scan costs ~4.5 s on the real dataset because it checks
-        # every node. It can only find anything if a delete, a demotion, or a
-        # way/relation reference change made some object unreachable, so for the
-        # vast majority of diffs it is skipped entirely.
-        if candidates is not None:
-            result.collected = collect_mod.collect_candidates(conn, **candidates)
+        if orphan_candidates is not None:
+            result.collected = collect_mod.collect_candidates(conn, **orphan_candidates)
         set_state(conn, sequence, timestamp)
         conn.commit()
     except Exception:
@@ -357,27 +377,31 @@ def _orphan_candidates(conn, deleted, demoted, written, roots) -> dict | None:
     way_ids: set[int] = set()
     rel_ids: set[int] = set()
 
-    for obj in list(deleted) + list(written):
-        if obj.kind == "way":
-            way_ids.add(obj.object_id)
-        elif obj.kind == "relation":
-            rel_ids.add(obj.object_id)
-        elif obj.kind == "node":
-            node_ids.add(obj.object_id)
+    # Objects this diff writes are not candidates: they were written because
+    # something references them. What can become unreachable are the *former*
+    # members of anything whose references changed, plus deleted objects.
+    for obj in deleted:
+        {"node": node_ids, "way": way_ids, "relation": rel_ids}[obj.kind].add(obj.object_id)
+    # Deleted objects count too: their members must be read now, because the
+    # delete cascades the edge rows away before collection runs.
+    touched_ways = {o.object_id for o in written if o.kind == "way"}
+    touched_ways.update(o.object_id for o in deleted if o.kind == "way")
+    touched_rels = {o.object_id for o in written if o.kind == "relation"}
+    touched_rels.update(o.object_id for o in deleted if o.kind == "relation")
     for obj in demoted:
         {"node": node_ids, "way": way_ids, "relation": rel_ids}[obj.kind].add(obj.object_id)
 
-    # Previous members of the ways and relations being touched.
-    if way_ids:
+    # Previous members of every way and relation this diff touches.
+    if touched_ways:
         with conn.cursor() as cur:
             cur.execute("SELECT DISTINCT node_id FROM way_node WHERE way_id = ANY(%s)",
-                        (sorted(way_ids),))
+                        (sorted(touched_ways),))
             node_ids.update(r[0] for r in cur.fetchall())
-    if rel_ids:
+    if touched_rels:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT DISTINCT type, ref FROM relation_member WHERE rel_id = ANY(%s)",
-                (sorted(rel_ids),),
+                (sorted(touched_rels),),
             )
             for kind, ref in cur.fetchall():
                 {"n": node_ids, "w": way_ids, "r": rel_ids}[kind].add(ref)

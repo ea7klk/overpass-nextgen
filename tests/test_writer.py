@@ -103,14 +103,15 @@ def test_root_with_partial_resolution_is_queued_not_stored(conn):
     assert r.queued == ["way:20"]
     assert counts(conn)["osm_way"] == 0
 
-def test_incomplete_dependency_way_keeps_null_geometry(conn):
-    """A non-root way stored as a dependency keeps geom NULL until complete."""
+def test_incomplete_dependency_way_is_not_stored_at_all(conn):
+    """Absent is honest; a way with dangling refs would be invisible forever."""
     apply(conn, [relation(50, [("way", 20)], {"communication:amateur_radio:pota": "X"})],
-          seq=1, resolve=lambda m: [way(20, [1, 2])])   # node 1,2 never supplied
+          seq=1, resolve=lambda m: [way(20, [1, 2])])   # nodes 1,2 never supplied
     with conn.cursor() as cur:
-        cur.execute("SELECT geom IS NULL, node_count, retained FROM osm_way WHERE id=20")
-        row = cur.fetchone()
-    assert row is not None and row[0] is True and row[1] == 2 and row[2] is False
+        cur.execute("SELECT count(*) FROM osm_way WHERE id = 20")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT count(*) FROM way_node wn LEFT JOIN osm_node n ON n.id=wn.node_id WHERE n.id IS NULL")
+        assert cur.fetchone()[0] == 0
 
 def test_new_non_root_object_not_referenced_by_a_root_is_dropped(conn):
     """The filtered boundary: planet-wide noise must not enter the database."""
@@ -244,8 +245,8 @@ def test_irrelevant_diff_runs_no_collection_at_all(conn, monkeypatch):
     assert calls == []
 
 
-def test_collection_is_bounded_by_candidates_not_by_the_database(conn, monkeypatch):
-    """Collection must receive an explicit candidate set, never scan everything."""
+def test_node_move_does_not_trigger_collection(conn, monkeypatch):
+    """Moving a node cannot orphan anything, so it must not pay for a scan."""
     from overpass_nextgen import writer
 
     apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
@@ -253,10 +254,23 @@ def test_collection_is_bounded_by_candidates_not_by_the_database(conn, monkeypat
     seen = {}
     monkeypatch.setattr(writer.collect_mod, "collect_candidates",
                         lambda c, **kw: seen.update(kw) or {})
-    apply(conn, [node(1, 51.0, 8.0)], seq=2)      # a held node moved
-    assert seen, "collection should run for a touched dependency"
-    assert seen["node_ids"] == [1]
-    assert set(seen) == {"node_ids", "way_ids", "rel_ids"}
+    apply(conn, [node(1, 51.0, 8.0)], seq=2)
+    assert seen == {}, "a node move references what it referenced before"
+
+def test_collection_candidates_are_bounded_by_the_diff(conn, monkeypatch):
+    """A way losing a reference makes that node a candidate, and nothing else."""
+    from overpass_nextgen import writer
+
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1), node(2)])
+    seen = {}
+    monkeypatch.setattr(writer.collect_mod, "collect_candidates",
+                        lambda c, **kw: seen.update(kw) or {})
+    apply(conn, [way(10, [1], {"communication:amateur_radio:pota": "X"})], seq=2)
+    assert seen["node_ids"] == [1, 2], "the way's previous members"
+    # The way itself is not a candidate: it is retained and still exists.
+    assert seen["way_ids"] == []
+    assert seen["rel_ids"] == []
 
 
 def test_deletion_triggers_collection(conn, monkeypatch):
@@ -269,3 +283,57 @@ def test_deletion_triggers_collection(conn, monkeypatch):
     apply(conn, [way(10, [], action="delete", version=2)], seq=2)
     assert len(calls) == 1
     assert 1 in calls[0]["node_ids"], "a deleted way's nodes become candidates"
+
+
+# --- dependency completeness --------------------------------------------
+#
+# A dependency way can be updated in a diff to reference a node we do not have.
+# The CHECK constraint keeps its geometry NULL, so nothing wrong is served --
+# but the way is then invisible forever, because nothing ever re-resolves a
+# dependency. Worse, if that way is a member of a relation, the relation's bbox
+# is computed from the members that do exist, so the relation can appear in the
+# wrong bbox query.
+
+def test_dependency_way_is_not_written_with_missing_nodes(conn):
+    """Keep the previous complete version rather than making the way invisible."""
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0), node(2, 50.1, 7.1)])
+    # a relation makes way 10 a dependency, not a root
+    apply(conn, [relation(50, [("way", 10)], {"communication:amateur_radio:sota": "Y"})],
+          seq=2, resolve=lambda m: [])
+
+    # way 10 now arrives referencing node 3, which we do not have
+    r = apply(conn, [way(10, [1, 2, 3])], seq=3)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT node_count, ST_NPoints(geom) FROM osm_way WHERE id = 10")
+        count, points = cur.fetchone()
+    assert (count, points) == (2, 2), "previous complete version kept"
+    assert "way:10" in r.queued, "queued so it can be completed later"
+
+def test_new_dependency_way_with_missing_nodes_is_not_stored(conn):
+    """Nothing to fall back on: absent is honest, dangling is not."""
+    apply(conn, [relation(50, [("way", 20)], {"communication:amateur_radio:sota": "Y"})],
+          seq=1, resolve=lambda m: [way(20, [1, 2])])   # nodes never supplied
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM way_node wn LEFT JOIN osm_node n ON n.id=wn.node_id WHERE n.id IS NULL")
+        assert cur.fetchone()[0] == 0, "no dangling refs may be written"
+
+def test_relation_whose_member_way_is_dropped_is_dropped_too(conn):
+    """A root is held to the same standard as a dependency.
+
+    Relation 60 is a root whose closure resolves to a way that is itself
+    incomplete. The way is dropped, so the relation must be dropped with it --
+    otherwise it keeps a member row pointing at nothing, and its bbox would be
+    computed from the members that do exist.
+    """
+    r = apply(conn, [relation(60, [("way", 1)], {"communication:amateur_radio:sota": "Y"})],
+              seq=1, resolve=lambda m: [way(1, [1])])   # way 1 needs node 1, absent
+    assert r.applied == []
+    assert "relation:60" in r.queued
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM relation_member rm LEFT JOIN osm_way w"
+                    " ON rm.type='w' AND w.id=rm.ref WHERE rm.type='w' AND w.id IS NULL")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT count(*) FROM osm_relation")
+        assert cur.fetchone()[0] == 0

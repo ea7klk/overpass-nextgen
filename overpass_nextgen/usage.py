@@ -57,6 +57,48 @@ def _window(conn, since: dt.timedelta | None) -> dict:
     }
 
 
+# The floor promised to OSM. Small gaps are measured against this, and the
+# tolerance exists because a scheduler can deliver a sleeping process a moment
+# early.
+FLOOR_SECONDS = 10.0
+FLOOR_TOLERANCE = 0.5
+RECENT = dt.timedelta(hours=24)
+
+
+def gap_stats(conn: psycopg.Connection, since: dt.timedelta | None = None) -> dict:
+    """Gaps between consecutive request starts, over a window or all time.
+
+    ``requested_at`` is the moment a request was made, so these are the gaps
+    the floor is about. A window's first row has no in-window predecessor; that
+    boundary gap is not counted rather than guessed at.
+    """
+    clause = "" if since is None else "WHERE requested_at >= now() - %s"
+    params: tuple = () if since is None else (since,)
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            WITH ordered AS (
+              SELECT requested_at,
+                     extract(epoch FROM requested_at
+                             - lag(requested_at) OVER (ORDER BY requested_at)) AS gap
+              FROM request_log {clause}
+            )
+            SELECT min(gap),
+                   count(*) FILTER (WHERE gap < %s),
+                   max(requested_at) FILTER (WHERE gap < %s)
+            FROM ordered
+            WHERE gap IS NOT NULL
+            """,
+            params + (FLOOR_SECONDS - FLOOR_TOLERANCE, FLOOR_SECONDS - FLOOR_TOLERANCE),
+        )
+        least, violations, last = cur.fetchone()
+    return {
+        "min_gap": float(least) if least is not None else None,
+        "violations": int(violations or 0),
+        "last_violation": last.isoformat() if last is not None else None,
+    }
+
+
 def summary(conn: psycopg.Connection) -> dict:
     since_start = None
     with conn.cursor() as cur:
@@ -67,16 +109,6 @@ def summary(conn: psycopg.Connection) -> dict:
                FROM request_log GROUP BY endpoint, outcome"""
         )
         grouped = cur.fetchall()
-        # Smallest gap between consecutive request starts. This is the number
-        # that demonstrates the 10-second floor is real rather than aspirational.
-        cur.execute(
-            """SELECT min(gap) FROM (
-                 SELECT extract(epoch FROM requested_at
-                                 - lag(requested_at) OVER (ORDER BY requested_at)) AS gap
-                 FROM request_log) g
-               WHERE gap IS NOT NULL"""
-        )
-        min_gap = cur.fetchone()[0]
 
     by_endpoint: dict[str, dict] = {}
     by_outcome: dict[str, dict] = {}
@@ -86,7 +118,23 @@ def summary(conn: psycopg.Connection) -> dict:
             entry["requests"] += int(requests)
             entry["bytes"] += int(nbytes)
 
+    # Two questions, deliberately kept apart. All time answers "has the floor
+    # ever been broken"; the recent window answers "is it holding now". The
+    # breaches are real and stay visible; the verdict is about the present.
+    all_time = gap_stats(conn)
+    recent = gap_stats(conn, RECENT)
+    # Three windows, three questions: is it holding right now, did it hold
+    # today, and has it ever been broken. Collapsing them into one number lets
+    # a stale breach stand in for current behaviour, or lets a recent fix erase
+    # the record of a real one.
+    gaps = {
+        "last_hour": gap_stats(conn, dt.timedelta(hours=1)),
+        "last_24h": recent,
+        "all_time": all_time,
+    }
+
     return {
+        "floor_seconds": FLOOR_SECONDS,
         "first_request": first.isoformat() if first else None,
         "total": _window(conn, since_start),
         "last_24h": _window(conn, dt.timedelta(hours=24)),
@@ -94,7 +142,12 @@ def summary(conn: psycopg.Connection) -> dict:
         "last_30d": _window(conn, dt.timedelta(days=30)),
         "by_endpoint": by_endpoint,
         "by_outcome": by_outcome,
-        "min_gap_seconds": round(float(min_gap), 2) if min_gap is not None else None,
+        "min_gap_seconds": round(all_time["min_gap"], 2) if all_time["min_gap"] is not None else None,
+        "floor_violations": all_time["violations"],
+        "last_violation": all_time["last_violation"],
+        "gaps": gaps,
+        "min_gap_recent_seconds": round(recent["min_gap"], 2) if recent["min_gap"] is not None else None,
+        "recent_violations": recent["violations"],
     }
 
 

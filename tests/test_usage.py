@@ -158,3 +158,68 @@ def test_request_report_entry_feeds_record_directly(conn):
         cur.execute("SELECT endpoint, status, bytes, outcome FROM request_log")
         row = cur.fetchone()
     assert row[0] == "nodes" and row[1] == 200 and row[2] > 0 and row[3] == "ok"
+
+
+def test_requested_at_is_when_the_request_started(conn):
+    """The column records the start, not the completion.
+
+    Gaps between consecutive values are read as evidence that the floor holds.
+    Recording completion times makes a slow request look like a violation by
+    whatever ran next: a 10 s download finishing at t+10.4 and a quick request
+    at t+10.5 are 10.4 s apart in starts and 0.1 s apart in completions.
+    """
+    import time
+    import datetime as dt
+    from overpass_nextgen.resolve import ApiClient
+    from overpass_nextgen.limiter import SpacedLimiter
+    from tests.test_resolve import NODE_XML
+
+    class Slow(ApiClient):
+        def _transport(self, url):
+            time.sleep(0.6)          # a big response
+            return NODE_XML
+
+    before = dt.datetime.now(dt.timezone.utc)
+    c = Slow(base_url="https://api.example.org/api/0.6", user_agent="t",
+             referer="https://example.org",
+             limiter=SpacedLimiter(10.0, clock=lambda: 0.0, sleep=lambda s: None),
+             on_request=lambda e: (record(conn, **e), conn.commit()))
+    c.batch("node", [1])
+    after = dt.datetime.now(dt.timezone.utc)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT requested_at, duration_ms FROM request_log")
+        requested_at, duration_ms = cur.fetchone()
+    assert duration_ms >= 500
+    assert before <= requested_at <= after - dt.timedelta(milliseconds=400), (
+        "the start must be recorded, not the moment the response came back")
+
+
+def test_summary_separates_current_behaviour_from_history(conn):
+    """A repaired breach stays visible; the verdict reflects now.
+
+    The floor was genuinely broken, so those rows are true and must not be
+    erased. But an operator needs to know whether the floor holds *now*, and
+    that is a different question from whether it ever did.
+    """
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc)
+    with conn.cursor() as cur:
+        # an old breach
+        cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                       VALUES (%s,'nodes',200,1,1,'ok')""", (now - dt.timedelta(days=3),))
+        cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                       VALUES (%s,'nodes',200,1,1,'ok')""", (now - dt.timedelta(days=3) + dt.timedelta(seconds=1),))
+        # compliant recent traffic
+        cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                       VALUES (%s,'nodes',200,1,1,'ok')""", (now - dt.timedelta(minutes=40),))
+        cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                       VALUES (%s,'nodes',200,1,1,'ok')""", (now - dt.timedelta(minutes=30),))
+    conn.commit()
+
+    from overpass_nextgen.usage import summary
+    s = summary(conn)
+    assert s["min_gap_seconds"] == 1.0, "history keeps its breach"
+    assert s["min_gap_recent_seconds"] == 600.0, "current behaviour is compliant"
+    assert s["floor_violations"] == 1
+    assert s["last_violation"] is not None

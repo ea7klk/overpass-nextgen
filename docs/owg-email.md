@@ -61,8 +61,9 @@ preferred for relations because it returns the whole closure in one request.
 
 ## What I am doing to be a good citizen
 
-- **Minimum 10 seconds between requests**, enforced by a global limiter in the
-  client. That caps the absolute ceiling at 6 requests/minute, even if something
+- **Minimum 10 seconds between requests**, enforced by a global limiter whose
+  slot lives in the shared database, so it holds across every process that may
+  make a request rather than only within one. That caps the absolute ceiling at 6 requests/minute, even if something
   goes wrong upstream — and in practice latency means only one request is ever
   in flight, so the "2 download threads" allowance is moot.
 - **Descriptive `User-Agent`** on every request, including a contact address:

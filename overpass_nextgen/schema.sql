@@ -87,3 +87,17 @@ CREATE TABLE IF NOT EXISTS held_root (
   attempts   int NOT NULL DEFAULT 0,
   last_error text
 );
+
+-- The ten-second floor, enforced across processes.
+--
+-- A per-process limiter cannot hold a global policy: two workers each keep
+-- their own clock, interleave, and halve the gap -- which is exactly what
+-- happened, leaving 0.3 s holes in the request log while each process believed
+-- it was compliant. This single row is the shared clock: a caller reserves its
+-- slot atomically and sleeps until it arrives.
+CREATE TABLE IF NOT EXISTS api_slot (
+  id      smallint PRIMARY KEY,
+  next_at timestamptz NOT NULL
+);
+INSERT INTO api_slot (id, next_at) VALUES (1, now())
+ON CONFLICT (id) DO NOTHING;

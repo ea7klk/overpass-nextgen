@@ -163,6 +163,6 @@ Manual only, never scheduled.
 | begin the first production enrichment run before sending the OWG email | the policy asks for prior discussion; the decision to proceed does not substitute for it |
 | strip the `User-Agent` or `Referer` from resolver requests | both are explicit policy requirements |
 | lower the 10-second request interval to "go faster" | it is the main mitigation for an already-unsanctioned use |
-| add a second resolver worker without a shared limiter | two workers spacing 10 s each gives a 5 s effective interval |
+| bypass `DatabaseLimiter` in a new caller (e.g. a script using `ApiClient` with its own limiter) | the floor is only global because the slot is shared; a private limiter halves it, which is how 0.3 s gaps got into the log |
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
 | delete the planet PBF before the soak completes | removes the only independent recovery source |

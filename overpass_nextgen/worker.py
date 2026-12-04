@@ -22,7 +22,7 @@ import psycopg
 from .config import Config, load_config
 from .db import apply_schema, connect, get_state
 from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
-from .limiter import SpacedLimiter
+from .limiter import DatabaseLimiter
 from .parse import parse_diff
 from .resolve import ApiClient, resolver_for
 from .usage import record as record_request
@@ -153,7 +153,13 @@ def run(mode: str | None, config_path: Path, once: bool = False) -> int:
     config.state_dir.mkdir(parents=True, exist_ok=True)
     conn = connect(config.database_url)
     apply_schema(conn)
-    limiter = SpacedLimiter(config.request_interval_seconds)
+    # Not SpacedLimiter: that only orders callers inside this process, and the
+    # floor is a promise to OSM that must survive a second worker, a repair job,
+    # or anything else running at the same time. The slot is the database row
+    # every caller already shares, on its own connection so claiming a slot
+    # cannot commit this process's in-flight work.
+    limiter = DatabaseLimiter(lambda: connect(config.database_url),
+                              config.request_interval_seconds)
     def on_request(entry: dict) -> None:
         """Persist usage. The OWG email promises this volume is reportable."""
         try:
@@ -194,6 +200,7 @@ def run(mode: str | None, config_path: Path, once: bool = False) -> int:
             if once:
                 return 0
     finally:
+        limiter.close()
         conn.close()
 
 

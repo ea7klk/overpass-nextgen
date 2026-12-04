@@ -20,7 +20,7 @@ th,td{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #eef}
 th{font-weight:600;color:#345}
 td.n{text-align:right;font-variant-numeric:tabular-nums}
 .big{font-size:2rem;font-weight:600}
-.good{color:#1a7f37}.warn{color:#9a6700}
+.good{color:#1a7f37}.warn{color:#9a6700}.note{color:#57606a;font-size:0.9em}
 .bar{background:#4a7;height:.7rem;display:block;min-width:2px}
 .empty{padding:1rem;background:#f6f8fa;border-radius:4px}
 footer{margin-top:3rem;color:#789;font-size:.85rem}
@@ -64,14 +64,32 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                      f'<td class=n>{_fmt_bytes(w["bytes"])}<td class=n>{latency}</tr>')
         e.append("</table>")
 
-        gap = summary.get("min_gap_seconds")
-        if gap is not None:
-            ok = gap >= 9.5
-            verdict = ("in line with the 10-second floor"
-                       if ok else "BELOW the 10-second floor")
-            e.append(f'<p>Smallest gap between consecutive requests: '
-                     f'<strong class={"good" if ok else "warn"}>{gap:.1f}s</strong> '
-                     f'&mdash; {verdict}.</p>')
+        floor = summary.get("floor_seconds", 10.0)
+        gaps = summary.get("gaps") or {}
+
+        def line(label, stats, verdict_too):
+            if not stats or stats.get("min_gap") is None:
+                e.append(f"<p>{label}: fewer than two requests, no gap to measure.</p>")
+                return
+            gap = stats["min_gap"]
+            ok = gap >= floor - 0.5
+            text = f"<p>{label}: <strong class={'good' if ok else 'warn'}>{gap:.1f}s</strong>"
+            if verdict_too:
+                text += (" &mdash; in line with the "
+                         f"{floor:.0f}-second floor" if ok
+                         else f" &mdash; BELOW the {floor:.0f}-second floor")
+            if stats.get("violations"):
+                text += (f" ({stats['violations']} below the floor, most recently "
+                         f"{esc(stats.get('last_violation') or 'unknown')})")
+            e.append(text + ".</p>")
+
+        # Current behaviour first: that is the question an operator is asking.
+        # The record is kept below it rather than folded into it.
+        line("Smallest gap between consecutive requests, last hour",
+             gaps.get("last_hour"), True)
+        line("Last 24 hours", gaps.get("last_24h"), False)
+        if (gaps.get("all_time") or {}).get("violations"):
+            line("All time", gaps.get("all_time"), False)
 
     if daily:
         e.append("<h2>Requests per day</h2><table><tr><th>Day<th class=n>Requests"

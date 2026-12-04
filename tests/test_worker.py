@@ -225,3 +225,28 @@ def test_finished_resolution_leaves_the_queue_empty(conn, config):
     resolve_one(conn, config[0], "way:10", 1, client)
 
     assert _queued(conn) == []
+
+
+def test_worker_reserves_api_slots_globally(config, monkeypatch, tmp_path):
+    """The worker must not use a per-process limiter.
+
+    Two processes with private limiters interleave and halve the interval --
+    which is how the request log came to contain 0.3 s gaps while every process
+    believed it was honouring ten seconds.
+    """
+    from overpass_nextgen import worker
+    from overpass_nextgen.limiter import DatabaseLimiter
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kw):
+            captured.update(kw)
+
+    monkeypatch.setattr(worker, "ApiClient", FakeClient)
+    monkeypatch.setattr(worker, "claim", lambda conn: None)
+    monkeypatch.setattr(worker, "ingest_once", lambda *a, **k: None)
+    monkeypatch.setenv("WORKER_ENABLED", "1")
+
+    assert worker.run("resolve", tmp_path / "c.json", once=True) == 0
+    assert isinstance(captured["limiter"], DatabaseLimiter)

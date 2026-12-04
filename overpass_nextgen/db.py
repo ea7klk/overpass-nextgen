@@ -20,6 +20,7 @@ _TABLES = (
     "enrichment_queue",
     "held_root",
     "request_log",
+    "api_slot",
 )
 
 
@@ -47,12 +48,30 @@ def reset_schema(conn: psycopg.Connection) -> None:
                 cur.execute(
                     "TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE"
                 )
+                # The schema may have grown since this database was created, and
+                # TRUNCATE would not notice. Creating what is missing is the
+                # whole point of the file being idempotent.
+                _apply_missing(conn)
                 return
             except psycopg.Error:
                 pass
         for table in _TABLES:
             cur.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
     apply_schema(conn)
+
+
+def _apply_missing(conn: psycopg.Connection) -> None:
+    """Create any table the schema declares but this database lacks."""
+    import re
+    wanted = re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA_PATH.read_text(encoding="utf-8"))
+    if not wanted:
+        return
+    with conn.cursor() as cur:
+        cur.execute("SELECT array_agg(to_regclass(t)::text) FROM unnest(%s::text[]) AS t",
+                    (wanted,))
+        present = {p for p in (cur.fetchone()[0] or []) if p}
+    if any(f"public.{name}" not in present and name not in present for name in wanted):
+        apply_schema(conn)
 
 
 def get_state(conn: psycopg.Connection) -> tuple[int, object] | None:

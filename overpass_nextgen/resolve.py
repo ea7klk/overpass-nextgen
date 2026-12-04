@@ -12,6 +12,7 @@ GitHub issue #9 and is not satisfied by this code existing.
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 import urllib.error
 import urllib.parse
@@ -84,18 +85,23 @@ class ApiClient:
         self.limiter.acquire()          # every request, including retries
         url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
         started = time.monotonic()
+        # The wall clock at the moment the request goes out. The log records
+        # when requests *started*: gaps between completions are not evidence of
+        # anything, because a slow response and a quick one can finish together.
+        started_at = dt.datetime.now(dt.timezone.utc)
         try:
             payload = self._transport(url)
         except RefNotFound as exc:
-            self._report(path, 404, 0, started, "not_found")
+            self._report(path, 404, 0, started, "not_found", started_at)
             raise
         except ResolveError as exc:
-            self._report(path, 0, 0, started, "error")
+            self._report(path, 0, 0, started, "error", started_at)
             raise
-        self._report(path, 200, len(payload), started, "ok")
+        self._report(path, 200, len(payload), started, "ok", started_at)
         return payload
 
-    def _report(self, path: str, status: int, size: int, started: float, outcome: str) -> None:
+    def _report(self, path: str, status: int, size: int, started: float,
+                outcome: str, started_at: dt.datetime) -> None:
         if self.on_request is None:
             return
         self.on_request(
@@ -105,6 +111,7 @@ class ApiClient:
                 "nbytes": size,
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "outcome": outcome,
+                "when": started_at,
             }
         )
 

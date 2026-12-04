@@ -50,3 +50,92 @@ def test_interval_is_configurable_and_kept():
     lim = SpacedLimiter(10.0, clock=lambda: 0.0, sleep=lambda s: None)
     lim.acquire()
     assert lim.interval == 10.0
+
+
+# --- the floor is global, not per-process --------------------------------
+#
+# A per-process limiter cannot enforce a policy the operator promised OSM:
+# two processes each keep their own clock, interleave, and halve the gap. That
+# is not hypothetical -- it happened, and the dashboard recorded 0.3 s gaps
+# while each process believed it was honouring ten seconds.
+#
+# The slot lives in the database that every caller already shares, so a
+# reservation is atomic across processes.
+
+from tests.conftest import requires_db
+
+
+@pytest.fixture()
+def slot_db(conn):
+    return conn
+
+
+def _make(conn, interval=10.0, sleep=lambda s: None):
+    from overpass_nextgen.limiter import DatabaseLimiter
+    return DatabaseLimiter(lambda: conn, interval, sleep=sleep)
+
+
+def test_first_reservation_is_immediate(slot_db):
+    lim = _make(slot_db)
+    assert lim.acquire() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_two_processes_cannot_undercut_the_interval(slot_db):
+    """Two limiters are two processes; the database slot is the shared clock."""
+    slept = []
+    a = _make(slot_db, interval=10.0, sleep=slept.append)
+    b = _make(slot_db, interval=10.0, sleep=slept.append)
+
+    assert a.acquire() == pytest.approx(0.0, abs=1e-6)
+    # b must be given the next slot, not its own idea of "now"
+    assert b.acquire() == pytest.approx(10.0, abs=0.5)
+    # and a must not be handed b's slot back
+    assert a.acquire() == pytest.approx(20.0, abs=1.0), "slots are claimed, not shared"
+
+
+def test_reservations_are_ordered_and_distinct(slot_db):
+    limiters = [_make(slot_db) for _ in range(4)]
+    waits = [lim.acquire() for lim in limiters]
+    assert waits == sorted(waits), waits
+    gaps = [b - a for a, b in zip(waits, waits[1:])]
+    assert all(g == pytest.approx(10.0, abs=0.1) for g in gaps), gaps
+
+
+def test_global_limiter_banks_no_credit(slot_db):
+    """Idle time expires; it must not be spent as a burst later."""
+    slept = []
+    lim = _make(slot_db, interval=1.0, sleep=slept.append)
+    lim.acquire()
+    with slot_db.cursor() as cur:
+        cur.execute("UPDATE api_slot SET next_at = now() - interval '1 hour'")
+    slot_db.commit()
+    assert lim.acquire() == pytest.approx(0.0, abs=1e-6), "idle yields one immediate slot"
+    assert lim.acquire() == pytest.approx(1.0, abs=0.2), "and then the floor applies again"
+
+
+def test_reservation_does_not_commit_the_callers_work(slot_db):
+    """The limiter commits its own reservation on its own connection.
+
+    It is handed a factory for that reason. Given the caller's connection it
+    would commit whatever that connection had in flight -- an enrichment write,
+    half-applied, as a side effect of waiting for a slot.
+    """
+    import psycopg
+    from overpass_nextgen.limiter import DatabaseLimiter
+    from tests.conftest import DATABASE_URL
+
+    # a caller mid-transaction: autocommit off, work not yet committed
+    with psycopg.connect(DATABASE_URL, autocommit=False) as caller:
+        with caller.cursor() as cur:
+            cur.execute("INSERT INTO held_root (key, since) VALUES ('relation:1', 1)")
+
+        lim = DatabaseLimiter(lambda: psycopg.connect(DATABASE_URL), 1.0,
+                              sleep=lambda s: None)
+        lim.acquire()          # commits its own reservation, on its own connection
+        lim.close()
+
+        with psycopg.connect(DATABASE_URL, autocommit=True) as witness:
+            with witness.cursor() as cur:
+                cur.execute("SELECT count(*) FROM held_root WHERE key = 'relation:1'")
+                assert cur.fetchone()[0] == 0, "the caller's work must still be pending"
+        caller.rollback()

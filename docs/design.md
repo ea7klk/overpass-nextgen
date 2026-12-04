@@ -410,17 +410,28 @@ CREATE TABLE enrichment_queue (
 
 #### The limiter
 
-A single shared `SpacedLimiter`, process-global, consulted before every request:
+A `DatabaseLimiter` consulted before every request. The slot is a single row
+(`api_slot`) in the database every caller already shares, so the floor is
+enforced across processes rather than within one:
 
 ```python
-def acquire(self) -> None:
-    with self._lock:
-        now = self._clock()
-        wait = max(0.0, self._next_at - now)
-        self._next_at = max(now, self._next_at) + self.interval   # reserve
-    if wait:
-        self._sleep(wait)
+UPDATE api_slot
+   SET next_at = greatest(now(), next_at) + interval '10.05 seconds'
+ WHERE id = 1
+RETURNING next_at - interval '10.05 seconds' - now()   -- how long to sleep
 ```
+
+The reservation is atomic, so concurrent callers get distinct, ordered slots.
+`greatest(now(), next_at)` is what stops idle time accumulating into a burst.
+The 0.05 s margin over the floor covers wake-up jitter: slots spaced exactly
+10.000 s were observed 3 ms apart under load, and a floor has to hold when
+measured, not when intended.
+
+This replaced an in-process `SpacedLimiter`, which was wrong in a way the
+documentation had already predicted: two processes each keeping their own clock
+interleave and halve the interval. The request log recorded 0.3 s gaps while
+every process believed it was compliant. The in-process limiter remains for
+offline use and its tests.
 
 Two properties, both tested (`measurements.md` §14):
 

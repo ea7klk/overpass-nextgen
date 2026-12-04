@@ -16,8 +16,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from ..db import get_state
+from ..inventory import database_report, queue_report
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
-from . import dashboard
+from . import dashboard, pages
 from .parser import QueryError, parse
 from . import sql as sqlmod
 
@@ -173,6 +174,38 @@ def create_app(database_url: str) -> FastAPI:
         except psycopg.Error:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
         return HTMLResponse(dashboard.render(summary, per_day, rows))
+
+    def _report(collector):
+        with connect() as conn:
+            return collector(conn)
+
+    @app.get("/queue")
+    async def queue_page():
+        try:
+            return HTMLResponse(pages.render_queue(_report(queue_report)))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+
+    @app.get("/database")
+    async def database_page():
+        try:
+            return HTMLResponse(pages.render_database(_report(database_report)))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+
+    @app.get("/api/queue.json")
+    async def queue_json():
+        try:
+            return JSONResponse(_report(queue_report))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+
+    @app.get("/api/database.json")
+    async def database_json():
+        try:
+            return JSONResponse(_report(database_report))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
 
     @app.get("/api/usage")
     async def usage_json():

@@ -72,6 +72,20 @@ SELECT count(*) FROM held_root          held roots
 `enrichment_queue` drains at roughly one root per 10 seconds by design. A few
 queued roots is normal; a queue that grows for hours is not.
 
+### Pages
+
+Three read-only HTML pages, no JavaScript, each with a JSON twin:
+
+| Page | Answers |
+|---|---|
+| `/dashboard` | how much OSM API traffic this has made, and whether the 10-second floor holds |
+| `/queue` | what is waiting to be looked up, what is backing off, what is held |
+| `/database` | how large the dataset is, split into entities and their dependencies |
+
+`/api/usage.json`, `/api/queue.json` and `/api/database.json` return the same
+data. The database counts are exact, so the page costs about a second over six
+million rows; it is a look-at-it-occasionally page, not a polling target.
+
 - **lag < 5 min** — normal.
 - **lag growing, worker alive** — enrichment is stuck. Check `held_root` and API
   reachability.

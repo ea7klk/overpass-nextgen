@@ -28,7 +28,7 @@ a{color:#0645ad}
 """
 
 
-def _fmt_bytes(n: int) -> str:
+def fmt_bytes(n: int) -> str:
     for unit in ("B", "KiB", "MiB", "GiB"):
         if n < 1024 or unit == "GiB":
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
@@ -52,7 +52,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
     else:
         e.append("<h2>Total</h2>")
         e.append(f'<p><span class=big>{total}</span> requests, '
-                 f'{_fmt_bytes(summary["total"]["bytes"])} received, since '
+                 f'{fmt_bytes(summary["total"]["bytes"])} received, since '
                  f'{esc(summary["first_request"] or "start")}.</p>')
         e.append("<table><tr><th>Window<th class=n>Requests<th class=n>Bytes"
                  "<th class=n>Mean latency</tr>")
@@ -61,7 +61,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
             w = summary[key]
             latency = f'{w["mean_duration_ms"]} ms' if w["mean_duration_ms"] else "-"
             e.append(f'<tr><td>{label}<td class=n>{w["requests"]}'
-                     f'<td class=n>{_fmt_bytes(w["bytes"])}<td class=n>{latency}</tr>')
+                     f'<td class=n>{fmt_bytes(w["bytes"])}<td class=n>{latency}</tr>')
         e.append("</table>")
 
         floor = summary.get("floor_seconds", 10.0)
@@ -104,7 +104,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
         for row in daily:
             width = int(100 * row["requests"] / busiest)
             e.append(f'<tr><td>{esc(row["day"])}<td class=n>{row["requests"]}'
-                     f'<td class=n>{_fmt_bytes(row["bytes"])}'
+                     f'<td class=n>{fmt_bytes(row["bytes"])}'
                      f'<td><span class=bar style="width:{width}%"></span></tr>')
         e.append("</table>")
 
@@ -114,7 +114,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
         for name, row in sorted(summary["by_endpoint"].items(),
                                 key=lambda kv: -kv[1]["requests"]):
             e.append(f'<tr><td>{esc(name)}<td class=n>{row["requests"]}'
-                     f'<td class=n>{_fmt_bytes(row["bytes"])}</tr>')
+                     f'<td class=n>{fmt_bytes(row["bytes"])}</tr>')
         e.append("</table>")
 
         e.append("<h2>Most recent</h2><table><tr><th>Time<th>Endpoint"
@@ -127,7 +127,9 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                      f'<td class=n>{row["duration_ms"]} ms</tr>')
         e.append("</table>")
 
-    e.append("<footer>Raw data: <a href=/api/usage.json>/api/usage.json</a> &middot; "
+    e.append("<footer><a href=/queue>Queue</a> &middot; "
+             "<a href=/database>Database</a> &middot; "
+             "Raw data: <a href=/api/usage.json>/api/usage.json</a> &middot; "
              "<a href=/api/usage.csv>/api/usage.csv</a> (CSV export for pasting into "
              "correspondence). Requests are spaced at least 10 seconds apart by "
              "design; see the policy notes in the project repository.</footer>")

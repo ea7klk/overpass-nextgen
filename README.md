@@ -22,26 +22,26 @@ and without silently serving broken geometry is the whole of this design.
 planet.osm.org minute/            one feed, ~65 MB/day
         │
         ▼
-┌───────────────────────────────────────────────────┐
-│ enrich worker                                     │
-│   1. fetch diff                                   │
-│   2. extract refs of every radio-tagged object    │
-│   3. TEST  which refs are missing   (local, cheap)│
-│   4. RESOLVE the missing ones       (OSM API)     │
-│   5. emit one OSC: deps first, then the object    │
-│   6. apply via update_from_dir                    │
-│   7. advance cursor                               │
-└───────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────┐
+│ enrich worker                                      │
+│   1. fetch diff                                    │
+│   2. extract refs of every radio-tagged object     │
+│   3. TEST    which refs are missing  (SQL, 0.1 ms) │
+│   4. RESOLVE the missing ones        (OSM API)     │
+│   5. WRITE deps then root, one transaction         │
+│   6. verify completeness, advance cursor           │
+└────────────────────────────────────────────────────┘
         │
         ▼
-  Overpass DB (lz4 map compression, ~3.8 GB)
+  PostGIS, filtered schema — 1.19 GB measured
         │
         ▼
-  existing /api/interpreter  ──►  hamradiomap, pota-api
+  Overpass-conforming shim  ──►  hamradiomap, pota-api
+  (/api/interpreter, unchanged)
 ```
 
-No shim. No PostGIS rewrite. No second planet copy after bootstrap. The public
-API contract does not change.
+No second planet copy after bootstrap. No external Overpass. The public API
+contract does not change.
 
 ## Why this shape
 
@@ -55,11 +55,11 @@ Four measurements decided it. All are in [`docs/measurements.md`](docs/measureme
 3. **External Overpass cannot be relied on.** `overpass-api.de` returned
    HTTP 502 "at capacity, all query workers busy" repeatedly, and its own error
    page tells automated users to go elsewhere.
-4. **The database is cheap once compressed.** 30 GB → 3.8 GB with
-   `--map-compression-method=lz4`, verified in production, with identical query
-   results. `update_from_dir` keeps working on a compressed database.
+4. **The filtered schema is small.** The whole dataset loaded into PostGIS is
+   **1.19 GB** — 3.2× smaller than the compressed Overpass database, with bbox
+   queries at 0.025 ms. Measured at full scale, not estimated.
 
-## The three-state completeness rule
+## The completeness rule
 
 The single most important invariant, learned the hard way: **never store partial
 geometry.**
@@ -69,13 +69,12 @@ returns a valid one-point line in the wrong place. Overpass's `update_from_dir`
 similarly accepts a way whose nodes are absent. Either way the result renders on
 the map with no indication that it is wrong.
 
-So an object is only ever stored in one of two states:
+So a retained object is only ever **served** when every reference resolved.
+If enrichment fails the object is held, not written, and the cursor waits.
 
-- **complete** — every reference resolved, geometry authoritative;
-- **absent** — not stored at all.
-
-There is no "present but incomplete". If enrichment fails, the object is queued
-and retried; the cursor waits. See [`docs/design.md`](docs/design.md) §4.
+PostGIS makes this structural rather than conventional: a CHECK constraint
+rejects a way whose geometry point count does not match its reference count.
+See [`docs/design.md`](docs/design.md) §5.
 
 ## Documents
 

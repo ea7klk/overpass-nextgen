@@ -2,35 +2,44 @@
 
 Design: [`../design.md`](../design.md). Evidence: [`../measurements.md`](../measurements.md).
 
-Seven items. Each is independently testable; 01–04 form the critical path.
+Eight items. 01–04 are the critical path; 07 (the shim) can proceed in parallel
+once the schema exists.
 
 | # | Title | Blocked by |
 | --- | --- | --- |
-| 01 | Known-set primitives and config | — |
+| 01 | PostGIS schema and configuration | — |
 | 02 | Diff ingestion and root extraction | 01 |
 | 03 | Enrichment resolver (OSM API) | 01 |
-| 04 | OSC composition, apply, and cursor | 02, 03 |
-| 05 | Propagation of dependency changes | 04 |
+| 04 | Writer: transaction, completeness, cursor | 02, 03 |
+| 05 | Propagation and orphan collection | 04 |
 | 06 | Bootstrap from the planet PBF | 04 |
-| 07 | Deployment and cutover | 05, 06 |
+| 07 | Overpass-conforming query shim | 01 |
+| 08 | Deployment and cutover | 05, 06, 07 |
 
 ```
 01 ──┬──► 02 ──┐
-     └──► 03 ──┴──► 04 ──┬──► 05 ──┐
-                         └──► 06 ──┴──► 07
+     ├──► 03 ──┴──► 04 ──┬──► 05 ──┐
+     └──► 07 ─────────────┴──► 06 ──┴──► 08
 ```
 
-## Sequencing note
+## Decisions already taken
 
-04 can be built and tested against a scratch database long before 06 exists, by
-pointing it at a database bootstrapped by hand (operations.md documents the
-commands). Do not wait for the bootstrap tooling to start on the pipeline.
+Recorded here so they are not relitigated during implementation:
 
-## Definition of done for the project
+| decision | value |
+| --- | --- |
+| storage engine | PostGIS, 1.19 GB measured, behind an Overpass-conforming shim |
+| planet PBF after bootstrap | kept — it is the only independent recovery source |
+| permanently unresolvable root | held indefinitely, surfaced in status, never written incomplete |
+| old rebuild CronJob | removed after two weeks of clean running |
+
+## Definition of done
 
 - The database contains only radio-tagged objects and their closure, verified by
-  the two completeness queries in design §4.
-- The cursor tracks upstream within 5 minutes, continuously, for two weeks.
+  the CHECK constraint and a zero-orphan sweep.
+- Cursor tracks upstream within 5 minutes, continuously, for two weeks.
 - No enrichment call goes to any Overpass instance.
-- The database is under 5 GB.
-- The four-hourly rebuild CronJob is gone.
+- Database under 2 GB.
+- The shim serves both consumers with output identical to the captured Overpass
+  fixtures.
+- Overpass is decommissioned and the CronJob removed.

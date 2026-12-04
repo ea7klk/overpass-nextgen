@@ -155,7 +155,14 @@ Requests without a `User-Agent` are rejected outright (HTTP 406).
 
 **Conclusion: external Overpass is excluded from the design.**
 
-## 7. The local database is an excellent test oracle
+## 7. The local database as a test oracle (superseded)
+
+Recorded because it justified an earlier design. With PostGIS the TEST step is a
+primary-key lookup (`SELECT ... WHERE id = ANY($1)`) at ~0.1 ms, so neither this
+oracle nor an in-memory known-set is needed. Kept here so the reasoning trail
+stays intact.
+
+Original finding:
 
 ```
 $ curl -s -G http://127.0.0.1/api/interpreter --data-urlencode \
@@ -238,32 +245,82 @@ RAM is below the manual's 64 GB floor.
 The middle tables cannot be pruned to reclaim this: the manual states
 "Do not rename or otherwise change anything created by osm2pgsql."
 
-## 11. PostGIS, measured on real data
+## 11. PostGIS, measured on the full filtered extract
 
-Loaded 20,000 real ways and 324,000 real nodes from the filtered extract into
-PostGIS 3.4:
+Loaded the entire filtered extract — 5,266,118 nodes, 153,802 ways,
+5,442,757 way-node references, 6,542 relations, 167,346 relation members —
+into the schema in `design.md` §4 on PostGIS 3.4.
 
-```
-build 20,000 way geometries                 833 ms
-move 500 nodes -> 468 affected ways:
-    reverse-index lookup                     72 ms
-    recompute affected geometry             235 ms
-gap detection over 332,712 edges            172 ms
-orphan detection                            104 ms
-serving query (bbox + centre, GIST)         2.4 ms
-```
-
-SQLite equivalent of the same dataset, for scale reference:
+### Size
 
 ```
-PBF (source)                   50.7 MB
-SQLite nodes only             172.5 MB   3.40x
-SQLite nodes+ways             263.6 MB   5.20x
-OPL text                      608.2 MB
-XML                         1,041.6 MB
+way_node         550 MB
+osm_node         468 MB
+osm_way          131 MB
+relation_member   15 MB
+osm_relation       8 MB
+                 -------
+                1,192 MB    final, after VACUUM
 ```
 
-**The partial-geometry trap**, measured:
+Against the compressed Overpass database at 3.8 GB: **3.2x smaller**.
+
+Two schema decisions produced most of the saving, both measured:
+
+- **No geometry on `osm_node`.** A generated `geometry(Point)` column plus its
+  GiST index cost 329 MB of index and a larger heap, for data that is never
+  queried spatially — dependency nodes are only ever looked up by id. Points are
+  built from `lat`/`lon` on demand. Saving ~530 MB.
+- **Spatial indexes only on roots.** 4,153 of 5.27M nodes are roots.
+
+### The `retained` flag is load-bearing
+
+A bbox count over `osm_node`, measured:
+
+```
+partial index on tags <> '{}'       327 ms   (seq scan; planner cannot prove
+                                              that tags ? 'key' implies it)
+partial index on retained            0.025 ms
+```
+
+13,000x. The planner will only use a partial index when it can prove the
+predicate from the query, and `tags ? 'key'` does not imply `tags <> '{}'`. A
+boolean `retained` column is therefore required, not merely convenient.
+
+### Query latency, final schema
+
+```
+bbox + tag, ways        0.36 ms
+bbox + tag, relations   0.03 ms
+bbox + tag, nodes       0.025 ms
+out center tags         0.43 ms
+```
+
+### Completeness at full scale
+
+```
+ways                        153,802
+ways with complete geometry 153,802   (100.0%)
+relations                      6,542
+relations with centre          6,518   (99.6%)
+```
+
+Zero incomplete ways: `osmium tags-filter` produces a genuinely closed set, every
+way's nodes are in the extract.
+
+The 24 relations without geometry have members that are **all other relations**
+(434 nested members total). They need a second resolution pass. This is the one
+real gap the schema surfaces.
+
+### Load cost
+
+```
+geometry build, 153,802 ways   12.6 s
+index creation (5 indexes)     ~4 s
+full import + index             a few minutes
+```
+
+### The partial-geometry trap, previously measured
 
 ```
 unguarded ST_MakeLine with one of two nodes present:
@@ -272,9 +329,31 @@ guarded (HAVING count(*) = node_count):
   geom is null                                      <- a visible absence
 ```
 
-A one-point linestring is invisible to consumers. A NULL is not.
+A one-point linestring is invisible to consumers. A NULL is not. This is why the
+CHECK constraint in the schema exists.
 
-## 12. Current cluster state
+### SQLite equivalent, for scale reference
+
+```
+PBF (source)                   50.7 MB
+SQLite nodes only             172.5 MB
+SQLite nodes+ways             263.6 MB
+```
+
+Not the target — listed because it bounds how small this data can get.
+
+## 12. PostGIS update mechanics, measured on a 20k-way subset
+
+```
+build 20,000 way geometries                 833 ms
+move 500 nodes -> 468 affected ways:
+    reverse-index lookup                     72 ms
+    recompute affected geometry             235 ms
+gap detection over 332,712 edges            172 ms
+orphan detection                            104 ms
+```
+
+## 13. Current cluster state
 
 ```
 namespace      overpass-radio

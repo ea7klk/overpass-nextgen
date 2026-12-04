@@ -2,118 +2,112 @@
 
 ## Bootstrap
 
-Run once. Takes ~10-20 minutes, of which ~92 s is the database import.
+Run once. Measured at a few minutes end to end.
 
 ### Preconditions
 
 ```
 planet PBF at /srv/overpass-radio/planet/planet.osm.pbf
   sequence 7399363, timestamp 2026-12-03T14:58:39Z, 94 GiB, no history
-target slot empty  (db/<slot>/ contains no nodes.map)
-the old rebuild CronJob SUSPENDED
+an empty PostGIS database with schema.sql applied
+the old overpass-radio-replication CronJob SUSPENDED
 ```
 
 ### Procedure
 
 ```sh
-SLOT=blue
-DB=/srv/overpass-radio/db/$SLOT
 PBF=/srv/overpass-radio/planet/planet.osm.pbf
 
-# 1. mark the slot as under construction so the API pod leaves it alone
-printf '%s\n' "$SLOT" > /srv/overpass-radio/state/building-slot
-
-# 2. extract the filtered subset, keeping referenced objects
+# 1. extract the filtered subset, keeping referenced objects
 osmium tags-filter "$PBF" 'nwr/communication:amateur_radio*' \
   -o /tmp/filtered.osm.pbf --progress --overwrite
-osmium cat /tmp/filtered.osm.pbf -o /tmp/filtered.osm --overwrite
 
-# 3. import, compressed, with a data version
-update_database --db-dir="$DB" --meta=no \
-  --map-compression-method=lz4 \
-  --version=2026-12-03T14:58:39Z < /tmp/filtered.osm
+# 2. load into the schema (nodes -> ways -> way_node -> relations -> members)
+python3 -m overpass_nextgen.bootstrap --pbf "$PBF" --filtered /tmp/filtered.osm.pbf
 
-# 4. seed the cursor at the PBF sequence
-printf '%s\n' 7399363 > /srv/overpass-radio/state/cursor
-
-# 5. release the slot
-rm -f /srv/overpass-radio/state/building-slot
-printf '%s\n' "$SLOT" > /srv/overpass-radio/state/ready-slot
-
-# 6. clean up the intermediate XML (1.2 GB)
-rm -f /tmp/filtered.osm /tmp/filtered.osm.pbf
+# 3. it writes replication_state = (7399363, 2026-12-03T14:58:39Z)
 ```
 
-Then start the enrich worker. It replays diffs 7399364 → upstream head. At ~1,228
-diffs and roughly 0.5-1 s per diff this is **10-20 minutes**, dominated by
-fetching; most diffs contain no radio object and cost one small download.
+Then start the worker. It replays 7399364 → upstream head.
+
+### Expected outcome
+
+```
+database size                ~1.19 GB
+ways with complete geometry  153,802 / 153,802   (100%)
+relations with centre          6,518 / 6,542
+retained roots                 4,153 nodes, 3,635 ways, 6,126 relations
+```
+
+The 24 relations without a centre have nested-relation members. They are
+correct-by-absence until the second resolution pass reaches them; they are not a
+bootstrap failure.
 
 ### Verify
 
 ```sh
-# size should be ~4 GB, not ~30 GB
-du -sh "$DB"
-
-# cursor and active slot agree
-cat /srv/overpass-radio/state/cursor
-cat /srv/overpass-radio/state/active-slot
-
-# completeness (design §4)
-psql-less check: query the slot for a known bbox and compare against the
-previous database's answer
+psql "$DATABASE_URL" -c "SELECT pg_size_pretty(pg_database_size(current_database()));"
+psql "$DATABASE_URL" -c "SELECT count(*) FROM osm_way WHERE retained AND geom IS NULL;"
+psql "$DATABASE_URL" -c "SELECT count(*) FROM osm_way WHERE geom IS NOT NULL AND ST_NPoints(geom) <> node_count;"
+psql "$DATABASE_URL" -c "SELECT sequence, timestamp FROM replication_state;"
 ```
+
+All three counts must be 0.
 
 ## Routine operation
 
-Nothing to do. The worker runs continuously:
-
-- fetches each minute diff;
-- applies it, or enriches and then applies;
-- writes `state/cursor` after a verified apply.
+Nothing to do. The worker fetches each minute diff, enriches if needed, writes in
+one transaction, and advances the cursor.
 
 ### Health
 
 ```
-state/cursor            last applied sequence
-upstream state.txt      current upstream sequence
-lag = upstream - cursor
+replication_state.sequence     last applied
+upstream state.txt             current upstream
+lag = upstream - sequence
+SELECT count(*) FROM held_root held roots
 ```
 
-- **lag < 5 minutes** — normal.
-- **lag growing slowly** — the feed is behind; normal during busy periods.
-- **lag growing steadily, worker alive** — enrichment is stuck. Check the OSM API
-  is reachable and the pending queue is draining.
-- **worker dead** — restart it. It resumes from `state/cursor`; no data is lost.
+- **lag < 5 min** — normal.
+- **lag growing, worker alive** — enrichment is stuck. Check `held_root` and API
+  reachability.
+- **worker dead** — restart. It resumes from `replication_state.sequence`; the
+  transaction guarantees no partial state.
 
 ```sh
-# one-line health
-awk -F= '/sequenceNumber/{print "upstream", $2}' <(curl -s https://planet.openstreetmap.org/replication/minute/state.txt)
-cat /srv/overpass-radio/state/cursor
+curl -s https://planet.openstreetmap.org/replication/minute/state.txt | grep sequenceNumber
+psql "$DATABASE_URL" -tAc "SELECT sequence FROM replication_state"
+psql "$DATABASE_URL" -tAc "SELECT count(*), min(since) FROM held_root"
 ```
 
 ## Runbook
 
 ### Worker not advancing
 
-1. Check `state/pending/` for a file that keeps failing.
-2. If the pending file's root has a reference that never resolves, that root is
-   held by design (design §4). Confirm the reference id is real:
-   `curl -s -o /dev/null -w '%{http_code}' https://api.openstreetmap.org/api/0.6/node/<id>`
-   — `404` means it is genuinely gone and the reference should be dropped.
-3. Do **not** hand-edit the cursor. It is the only record of what has been
-   applied, and moving it forward silently skips data.
+1. `SELECT * FROM held_root ORDER BY since LIMIT 5;`
+2. A root held forever means a reference that never resolves. Check the id is
+   real:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H 'User-Agent: overpass-nextgen/1.0 (ops check)' \
+     https://api.openstreetmap.org/api/0.6/node/<id>
+   ```
+
+   `404` means it is genuinely gone and the reference should be dropped.
+3. **Do not edit `replication_state.sequence` by hand.** It is the only record of
+   what has been applied, and moving it forward silently skips data.
 
 ### Database looks wrong for a bbox
 
-1. Check completeness: count roots that should exist and compare against a query.
-2. Check whether a recent node move propagated (§7 of design). If a way is stale,
-   the propagation step is not running.
-3. Rollback: the previous slot is intact during a blue/green maintenance window.
-   Revert `active-slot`.
+1. Check `osm_way WHERE retained AND geom IS NULL` — held ways are invisible by
+   design.
+2. Check propagation ran (§8 of design). A stale way after a node move means it
+   did not.
+3. Rollback: during the soak, revert the IngressRoute to the `overpass` Service.
+   That is the whole rollback.
 
 ### Enrichment failing for everything
-
-The OSM API is unreachable or rate-limiting.
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' \
@@ -121,37 +115,38 @@ curl -s -o /dev/null -w '%{http_code}\n' \
   https://api.openstreetmap.org/api/0.6/node/1
 ```
 
-Expect `200` (node 1 exists as a placeholder) or `404`. A `429` means back off —
-the worker already does, but check it is not exceeding 2 concurrent connections.
+`429` means back off — the worker already does. Confirm it is not exceeding 2
+concurrent connections.
 
-Do **not** point the resolver at a public Overpass instance to get past this. It
-is unreliable by design (measurements §6) and would make correctness depend on a
-third party's capacity.
+Do **not** point the resolver at a public Overpass instance. Measured: 502 at
+capacity, repeatedly, and its own operators direct automated users elsewhere.
 
 ### Disk pressure
 
-Steady state is ~4 GB. Something is wrong if it grows:
+Steady state is ~1.2 GB plus the 94 GB PBF. Growth means something is wrong:
 
-- `.map` growth without compression → a rebuild ran without
-  `--map-compression-method=lz4`;
-- the PBF still present (94 GB) → expected until you decide to delete it;
-- `state/pending/` large → enrichment is stuck.
+- PBF present — expected, it is kept by decision.
+- `osm_node` growing without bound — orphan collection is not running.
+- WAL growing — a long transaction is open.
 
 ### Recovery
 
-See design §11. Manual, never scheduled.
+Manual only, never scheduled.
 
-- cursor loss → re-anchor conservatively; replaying diffs is safe for
-  create/modify, skipping them is not;
-- database corruption → rebuild from the PBF and replay forward;
-- PBF missing → re-download, advance it, bootstrap.
+- **schema corrupt** → drop and re-bootstrap, then let the worker replay. The PBF
+  is kept precisely so this does not need a re-download.
+- **cursor lost** → re-anchor from the diff you can prove was applied. Replaying
+  is safe for create/modify; skipping is what loses data.
+- **PBF missing** → re-download the dump, advance it with `pyosmium-up-to-date`,
+  bootstrap.
 
 ## What must never be done
 
 | action | why |
 | --- | --- |
-| advance `state/cursor` by hand | silently skips diffs; the skipped changes are never re-served |
-| apply an object with unresolved references | produces geometry that is wrong and undetectable (design §4) |
-| point the resolver at public Overpass | unreliable, and its own operators ask automated users not to |
-| run a rebuild without the lz4 flag | returns the database to 30 GB with no explanation |
-| delete the PBF before the system has proven itself | removes the only independent recovery source |
+| edit `replication_state.sequence` by hand | skips diffs that are never re-served |
+| write a retained object with unresolved refs | geometry that is wrong and undetectable |
+| drop the `way_geom_complete` CHECK to make a write pass | removes the only structural guarantee |
+| point the resolver at public Overpass | unreliable, and its operators ask automation not to |
+| re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
+| delete the planet PBF before the soak completes | removes the only independent recovery source |

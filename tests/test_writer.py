@@ -229,3 +229,37 @@ def test_diff_with_no_geometry_impact_skips_the_rebuild(conn, monkeypatch):
                         lambda conn_, ids=None: calls.append(ids) or 0)
     apply(conn, [node(9, tags={"amenity": "bench"})], seq=2)   # irrelevant object
     assert calls == [None] or calls == [[]], calls
+
+
+def test_collection_is_skipped_when_nothing_could_be_orphaned(conn, monkeypatch):
+    """The orphan scan is 4.5 s on the real database.
+
+    Running it per diff for the ~99% of diffs that touch nothing is what keeps
+    catch-up at 12 diffs/min. Collection is only needed when a delete, a
+    demotion, or a reference change could have made something unreachable.
+    """
+    from overpass_nextgen import writer
+
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1), node(2)])
+    calls = []
+    monkeypatch.setattr(writer.collect_mod, "collect", lambda c: calls.append(1) or {})
+
+    apply(conn, [node(9, tags={"amenity": "bench"})], seq=2)   # irrelevant
+    assert calls == [], "collection ran for a diff that changed nothing we hold"
+
+    apply(conn, [node(1, 51.0, 8.0)], seq=3)      # a held node moved
+    assert calls == [], "a node move cannot orphan anything by itself"
+
+    apply(conn, [way(10, [1], {"communication:amateur_radio:pota": "X"})], seq=4)
+    assert calls == [1], "a way whose refs changed must trigger collection"
+
+
+def test_deletion_triggers_collection(conn, monkeypatch):
+    from overpass_nextgen import writer
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1), node(2)])
+    calls = []
+    monkeypatch.setattr(writer.collect_mod, "collect", lambda c: calls.append(1) or {})
+    apply(conn, [way(10, [], action="delete", version=2)], seq=2)
+    assert calls == [1]

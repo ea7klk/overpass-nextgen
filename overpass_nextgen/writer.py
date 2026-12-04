@@ -99,7 +99,13 @@ def _upsert_way(conn: psycopg.Connection, obj: DiffObject, prefix: str) -> None:
                VALUES (%s, %s, %s, %s, %s)
                ON CONFLICT (id) DO UPDATE SET
                  version = EXCLUDED.version, tags = EXCLUDED.tags,
-                 retained = EXCLUDED.retained, node_count = EXCLUDED.node_count""",
+                 retained = EXCLUDED.retained, node_count = EXCLUDED.node_count,
+                 -- Drop the old geometry in the same statement. If a way loses a
+                 -- reference, node_count shrinks while the stored line still has
+                 -- the old point count, and the CHECK constraint would reject
+                 -- the row before the rebuild below ever runs. Geometry is
+                 -- recomputed later in this same transaction.
+                 geom = NULL""",
             (obj.object_id, obj.version, _json(obj.tags), obj.has_prefix(prefix), len(node_ids)),
         )
         cur.execute("DELETE FROM way_node WHERE way_id = %s", (obj.object_id,))
@@ -318,7 +324,12 @@ def apply_diff(
         way_ids, rel_ids = _touched(conn, deps)
         rebuild_geometry(conn, way_ids)
         rebuild_relation_geometry(conn, rel_ids)
-        result.collected = collect_mod.collect(conn)
+        # The orphan scan costs ~4.5 s on the real dataset because it checks
+        # every node. It can only find anything if a delete, a demotion, or a
+        # way/relation reference change made some object unreachable, so for the
+        # vast majority of diffs it is skipped entirely.
+        if _may_orphan(deleted, demoted, deps):
+            result.collected = collect_mod.collect(conn)
         set_state(conn, sequence, timestamp)
         conn.commit()
     except Exception:
@@ -328,6 +339,13 @@ def apply_diff(
 
 
 # --- helpers --------------------------------------------------------------
+
+def _may_orphan(deleted, demoted, written) -> bool:
+    """Could anything have become unreachable as a result of this diff?"""
+    if deleted or demoted:
+        return True
+    return any(o.kind in ("way", "relation") for o in written)
+
 
 def _touched(conn: psycopg.Connection, written: Sequence[DiffObject]) -> tuple[list[int], list[int]]:
     """Ways and relations whose geometry this diff could have invalidated.

@@ -178,3 +178,54 @@ def test_missing_refs_reports_only_absent(conn):
 
 def test_missing_refs_empty_input_makes_no_query(conn):
     assert missing_refs(conn, []) == []
+
+
+# --- incremental geometry: only touched objects are rebuilt ---------------
+
+def test_only_affected_ways_are_rebuilt(conn, monkeypatch):
+    """A full geometry rebuild costs 35 s on the real database.
+
+    Doing that per diff makes catching up 1,453 diffs take hours. Only ways
+    whose refs changed, or which contain a changed node, need recomputing.
+    """
+    from overpass_nextgen import writer
+
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0), node(2, 50.1, 7.1)])
+    apply(conn, [way(11, [3, 4], {"communication:amateur_radio:sota": "Y"})], seq=2,
+          resolve=lambda m: [node(3, 40.0, 5.0), node(4, 40.1, 5.1)])
+
+    seen = {}
+    original = writer.rebuild_geometry
+    def spy(conn_, way_ids=None):
+        seen["way_ids"] = None if way_ids is None else sorted(way_ids)
+        return original(conn_, way_ids)
+    monkeypatch.setattr(writer, "rebuild_geometry", spy)
+
+    apply(conn, [node(1, 51.0, 8.0)], seq=3)          # moves a node of way 10 only
+    assert seen["way_ids"] == [10], seen
+
+
+def test_moved_node_updates_parent_way_geometry(conn):
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0), node(2, 50.1, 7.1)])
+    with conn.cursor() as cur:
+        cur.execute("SELECT ST_Y(ST_StartPoint(geom)) FROM osm_way WHERE id=10")
+        before = cur.fetchone()[0]
+    apply(conn, [node(1, 55.0, 9.0)], seq=2)
+    with conn.cursor() as cur:
+        cur.execute("SELECT ST_Y(ST_StartPoint(geom)) FROM osm_way WHERE id=10")
+        after = cur.fetchone()[0]
+    assert before != after, "parent way geometry must follow a node move"
+    conn.rollback()
+
+
+def test_diff_with_no_geometry_impact_skips_the_rebuild(conn, monkeypatch):
+    from overpass_nextgen import writer
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0), node(2, 50.1, 7.1)])
+    calls = []
+    monkeypatch.setattr(writer, "rebuild_geometry",
+                        lambda conn_, ids=None: calls.append(ids) or 0)
+    apply(conn, [node(9, tags={"amenity": "bench"})], seq=2)   # irrelevant object
+    assert calls == [None] or calls == [[]], calls

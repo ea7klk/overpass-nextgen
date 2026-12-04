@@ -34,8 +34,22 @@ def apply_schema(conn: psycopg.Connection) -> None:
 
 
 def reset_schema(conn: psycopg.Connection) -> None:
-    """Drop and recreate everything. Tests only."""
+    """Empty the schema. Tests only.
+
+    Truncating is much cheaper than dropping and recreating: index build
+    dominates the cost, and there are eight tables with several indexes each.
+    Falls back to a rebuild when the schema is absent or stale.
+    """
     with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('osm_node') IS NOT NULL")
+        if cur.fetchone()[0]:
+            try:
+                cur.execute(
+                    "TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE"
+                )
+                return
+            except psycopg.Error:
+                pass
         for table in _TABLES:
             cur.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
     apply_schema(conn)

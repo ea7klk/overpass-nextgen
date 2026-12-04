@@ -156,6 +156,8 @@ def rebuild_geometry(conn: psycopg.Connection, way_ids: Sequence[int] | None = N
     short linestring -- a valid geometry in the wrong place, which no consumer
     can detect. With it, an incomplete way keeps geom NULL and stays invisible.
     """
+    if way_ids is not None and not way_ids:
+        return 0
     clause = "WHERE wn.way_id = ANY(%s)" if way_ids is not None else ""
     params = (list(way_ids),) if way_ids is not None else ()
     sql = f"""
@@ -177,6 +179,8 @@ def rebuild_geometry(conn: psycopg.Connection, way_ids: Sequence[int] | None = N
 
 
 def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] | None = None) -> int:
+    if rel_ids is not None and not rel_ids:
+        return 0
     clause = "WHERE rm.rel_id = ANY(%s)" if rel_ids is not None else ""
     params = (list(rel_ids),) if rel_ids is not None else ()
     sql = f"""
@@ -311,8 +315,9 @@ def apply_diff(
             _set_retained(conn, obj.kind, obj.object_id, False)
             result.demoted.append(obj.key)
 
-        rebuild_geometry(conn)
-        rebuild_relation_geometry(conn)
+        way_ids, rel_ids = _touched(conn, deps)
+        rebuild_geometry(conn, way_ids)
+        rebuild_relation_geometry(conn, rel_ids)
         result.collected = collect_mod.collect(conn)
         set_state(conn, sequence, timestamp)
         conn.commit()
@@ -323,6 +328,39 @@ def apply_diff(
 
 
 # --- helpers --------------------------------------------------------------
+
+def _touched(conn: psycopg.Connection, written: Sequence[DiffObject]) -> tuple[list[int], list[int]]:
+    """Ways and relations whose geometry this diff could have invalidated.
+
+    Rebuilding the whole database costs ~35 s on the real dataset, which turns
+    catching up a backlog into an overnight job. The set that actually needs
+    recomputing is small:
+
+    * ways and relations that appear in the diff (their refs may have changed);
+    * ways containing a node that moved;
+    * relations containing a way that changed.
+
+    Anything else keeps geometry that is still correct for its unchanged refs.
+    """
+    node_ids = [o.object_id for o in written if o.kind == "node"]
+    way_ids = {o.object_id for o in written if o.kind == "way"}
+    rel_ids = {o.object_id for o in written if o.kind == "relation"}
+    with conn.cursor() as cur:
+        if node_ids:
+            cur.execute(
+                "SELECT DISTINCT way_id FROM way_node WHERE node_id = ANY(%s)",
+                (node_ids,),
+            )
+            way_ids.update(row[0] for row in cur.fetchall())
+        if way_ids:
+            cur.execute(
+                "SELECT DISTINCT rel_id FROM relation_member"
+                " WHERE type = 'w' AND ref = ANY(%s)",
+                (list(way_ids),),
+            )
+            rel_ids.update(row[0] for row in cur.fetchall())
+    return sorted(way_ids), sorted(rel_ids)
+
 
 def _ordered(objs: Iterable[DiffObject]) -> list[DiffObject]:
     return sorted(objs, key=lambda o: (KIND_ORDER[o.kind], o.object_id))

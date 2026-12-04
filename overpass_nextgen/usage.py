@@ -65,15 +65,39 @@ FLOOR_TOLERANCE = 0.5
 RECENT = dt.timedelta(hours=24)
 
 
-def gap_stats(conn: psycopg.Connection, since: dt.timedelta | None = None) -> dict:
+def last_breach(conn: psycopg.Connection) -> dt.datetime | None:
+    """When the most recent gap below the floor ended, if there ever was one."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            WITH o AS (
+              SELECT requested_at,
+                     extract(epoch FROM requested_at
+                             - lag(requested_at) OVER (ORDER BY requested_at)) AS gap
+              FROM request_log
+            )
+            SELECT max(requested_at) FROM o WHERE gap < %s
+            """,
+            (FLOOR_SECONDS - FLOOR_TOLERANCE,),
+        )
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def gap_stats(conn: psycopg.Connection, since: dt.timedelta | None = None,
+              after: dt.datetime | None = None) -> dict:
     """Gaps between consecutive request starts, over a window or all time.
 
     ``requested_at`` is the moment a request was made, so these are the gaps
     the floor is about. A window's first row has no in-window predecessor; that
     boundary gap is not counted rather than guessed at.
     """
-    clause = "" if since is None else "WHERE requested_at >= now() - %s"
-    params: tuple = () if since is None else (since,)
+    if after is not None:
+        clause, params = "WHERE requested_at > %s", (after,)
+    elif since is not None:
+        clause, params = "WHERE requested_at >= now() - %s", (since,)
+    else:
+        clause, params = "", ()
     with conn.cursor() as cur:
         cur.execute(
             f"""
@@ -132,6 +156,14 @@ def summary(conn: psycopg.Connection) -> dict:
         "last_24h": recent,
         "all_time": all_time,
     }
+    # The window an operator actually wants after a fix: everything since the
+    # last gap below the floor. It is derived from the data rather than from a
+    # deploy timestamp, so it cannot be reset by a restart, and it can never
+    # hide a breach -- the breach is what defines where the window starts.
+    breach = last_breach(conn)
+    if breach is not None:
+        gaps["since_last_breach"] = gap_stats(conn, after=breach)
+        gaps["since_last_breach"]["after"] = breach.isoformat()
 
     return {
         "floor_seconds": FLOOR_SECONDS,

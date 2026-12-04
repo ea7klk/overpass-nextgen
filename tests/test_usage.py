@@ -223,3 +223,43 @@ def test_summary_separates_current_behaviour_from_history(conn):
     assert s["min_gap_recent_seconds"] == 600.0, "current behaviour is compliant"
     assert s["floor_violations"] == 1
     assert s["last_violation"] is not None
+
+
+def test_summary_reports_the_window_since_the_last_breach(conn):
+    """After a fix the operator needs "has it held since?", not "did it ever break?".
+
+    The window is defined by the last observed breach, so this cannot be reset
+    by restarting, and it cannot hide a breach -- a new one moves the anchor.
+    """
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc)
+    with conn.cursor() as cur:
+        for seconds in (0, 1):                      # the breach
+            cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                           VALUES (%s,'nodes',200,1,1,'ok')""",
+                        (now - dt.timedelta(hours=2) + dt.timedelta(seconds=seconds),))
+        for minutes in (50, 40, 30):                # compliant afterwards
+            cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                           VALUES (%s,'nodes',200,1,1,'ok')""",
+                        (now - dt.timedelta(minutes=minutes),))
+    conn.commit()
+
+    from overpass_nextgen.usage import summary
+    g = summary(conn)["gaps"]["since_last_breach"]
+    assert g["violations"] == 0
+    assert g["min_gap"] == 600.0, "only the compliant traffic is measured"
+    assert g["after"] is not None
+
+
+def test_since_last_breach_is_absent_when_there_was_never_one(conn):
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc)
+    with conn.cursor() as cur:
+        for minutes in (30, 20):
+            cur.execute("""INSERT INTO request_log (requested_at, endpoint, status, bytes, duration_ms, outcome)
+                           VALUES (%s,'nodes',200,1,1,'ok')""",
+                        (now - dt.timedelta(minutes=minutes),))
+    conn.commit()
+
+    from overpass_nextgen.usage import summary
+    assert "since_last_breach" not in summary(conn)["gaps"]

@@ -84,9 +84,15 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
             e.append(text + ".</p>")
 
         # Current behaviour first: that is the question an operator is asking.
-        # The record is kept below it rather than folded into it.
-        line("Smallest gap between consecutive requests, last hour",
-             gaps.get("last_hour"), True)
+        # "Since the last breach" is the sharpest form of it, and cannot hide
+        # anything -- a new breach moves the anchor forward.
+        since = gaps.get("since_last_breach")
+        if since:
+            line(f"Since the last gap below the floor "
+                 f"({esc(since.get('after') or 'unknown')})", since, True)
+        else:
+            line("Smallest gap between consecutive requests, last hour",
+                 gaps.get("last_hour"), True)
         line("Last 24 hours", gaps.get("last_24h"), False)
         if (gaps.get("all_time") or {}).get("violations"):
             line("All time", gaps.get("all_time"), False)

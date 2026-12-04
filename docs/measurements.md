@@ -460,3 +460,61 @@ min start gap, all time : 0.168 s
 gaps below the floor    : 26
 most recent             : 2026-12-04T22:13:33Z  (before the fix)
 ```
+
+## 15. Shim concurrency (2026-12-05)
+
+Load against the deployed shim, one concurrency level per run so the numbers are
+comparable. Query is the one the consumers actually send:
+
+```overpassql
+[out:json];nwr["communication:amateur_radio:pota"](35,-10,60,30);out count;
+```
+
+`k6`, constant VUs, 20 s per level, `tools/load/level.js`:
+
+| users | requests | req/s | failed | p50 | p90 | p95 | p99 | max |
+|---|---|---|---|---|---|---|---|---|
+| 10 | 725 | 35.8 | 0% | 253 ms | 473 ms | 504 ms | 530 ms | 545 ms |
+| 50 | 771 | 36.1 | 0% | 840 ms | 1.1 s | 2.0 s | 21.0 s | 21.3 s |
+| 100 | 816 | 35.8 | 0% | 1.5 s | 1.7 s | 15.3 s | 22.4 s | 22.6 s |
+
+- **Throughput does not move.** 35.8, 36.1, 35.8 req/s — flat across a 10x
+  increase in offered load. The queue absorbs everything and nothing else
+  changes.
+- **Latency grows linearly.** p50 goes 253 ms → 840 ms → 1.5 s as users go
+  10 → 50 → 100, which is what a single-server queue looks like.
+- **No errors.** Every request returned 200; the failure mode is waiting, not
+  failing, so a monitor watching status codes would see a healthy service.
+
+### Cause
+
+The shim serialises every request, and the arithmetic says so exactly:
+
+```
+one request, server-side:  connect 9.0 ms + query 28.3 ms = 37.2 ms
+capacity at that cost:     1 / 0.0372 = 27 req/s      (observed 35.8)
+p50 at 10 users:           253 ms ≈ 10 x 25 ms        (queue depth 10)
+```
+
+The handler is `async def` but the work inside it is blocking: `psycopg.connect()`
+opens a new database connection per request, and `run_program()` runs synchronous
+SQL. Both execute on the event loop, so while one request waits for Postgres the
+server cannot even read the next request from its socket. One uvicorn worker, no
+threads.
+
+A single-user request is 28 ms; ten concurrent users each wait ~250 ms, which is
+ten times the work, not ten times the parallelism.
+
+### What would fix it
+
+Two changes, both small:
+
+1. `run_in_threadpool` around the connection and the query, so a blocking call
+   occupies a worker thread instead of the event loop.
+2. A connection pool (`psycopg_pool`), removing the 9 ms connect from every
+   request — 24% of the server-side cost.
+
+Neither is applied yet: both change how the service behaves under load and
+warrant their own before/after measurement rather than a quiet edit. The ceiling
+with the threadpool is whatever the Postgres server and the 100m CPU request
+allow, which is the next thing to measure.

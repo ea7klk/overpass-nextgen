@@ -6,7 +6,10 @@ and nothing that stops being reachable from a root. Kept current from minutely
 replication, in both directions — enrichment when dependencies are missing,
 collection when a root is deleted or de-tagged.
 
-Status: **design. No code yet.**
+Status: **deployed to `https://overpass-next.ea7klk.es`** in namespace
+`radio-overpass-next`, serving the same two consumers as the existing instance.
+The worker is present but idling (`WORKER_ENABLED=0`) pending the OWG email and
+a decision to switch ingestion on.
 
 ## The problem in one paragraph
 
@@ -81,6 +84,39 @@ If enrichment fails the object is held, not written, and the cursor waits.
 PostGIS makes this structural rather than conventional: a CHECK constraint
 rejects a way whose geometry point count does not match its reference count.
 See [`docs/design.md`](docs/design.md) §5.
+
+## Deployment
+
+Fleet manages this through workspace `ea7klk`, path `fleet/radio-overpass-next`.
+
+| component | what it is |
+| --- | --- |
+| `overpass-next-postgis` | StatefulSet, PostGIS 16/3.4, `retained-local-path` PVC |
+| `overpass-next-shim` | 1 replica, `/api/interpreter` at `overpass-next.ea7klk.es` |
+| `overpass-next-worker` | 1 replica, idling until `WORKER_ENABLED=1` |
+
+The database password is a SealedSecret; `database_config` names it as
+`env:DATABASE_URL`, so no credential is in a ConfigMap.
+
+Bootstrap ran from the filtered extract at sequence **7399363**: 6,401,623
+nodes, 170,855 ways, 7,638 relations, 1.5 GB, all retained-way geometry
+complete. `fleet/radio-overpass-next/bootstrap-job.yaml` is deliberately not in
+the kustomization — it is a one-shot applied by name.
+
+### Verified against the live instance
+
+Same bbox, same query, both instances:
+
+```
+count, wide bbox      887 total   (identical)
+out center tags       5 of 5 production relations present in the new instance,
+                      plus one that production omits and whose extent
+                      (50.56-51.07 N, 6.52-7.20 E) genuinely overlaps the bbox
+```
+
+Two bugs were found by that comparison rather than by tests: relations were
+filtered by centre instead of extent, and the bootstrap loader buffered all
+5.4M objects and was OOM-killed.
 
 ## Documents
 

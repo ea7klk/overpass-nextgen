@@ -13,20 +13,19 @@ from typing import Any
 
 import psycopg
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from ..db import get_state
 from ..inventory import database_report, queue_report
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
 from . import dashboard, pages
-from .parser import QueryError, parse
-from . import sql as sqlmod
+from .ql import Out, QueryError, Recurse, Select, SetRef, Union, parse
+from .serialise import count_json, count_xml, run as run_program, to_json, to_xml
 
 COPYRIGHT = (
     "The data included in this document is from www.openstreetmap.org. "
     "The data is made available under ODbL."
 )
-GENERATOR = "overpass-nextgen 1.0"
 MAX_AREA_KM2 = 50_000_000
 
 
@@ -38,35 +37,25 @@ def _bbox_area_km2(bbox: tuple[float, float, float, float]) -> float:
     return height * width
 
 
-def _check_area(query) -> str | None:
-    for selector in query.selectors:
-        if selector.bbox and _bbox_area_km2(selector.bbox) > MAX_AREA_KM2:
+def _bboxes(statements) -> list:
+    """Every explicit bounding box in the program, at any nesting depth."""
+    found = []
+    for statement in statements:
+        if isinstance(statement, Select) and statement.bbox:
+            found.append(statement.bbox)
+        elif isinstance(statement, Union):
+            found.extend(_bboxes(statement.branches))
+    return found
+
+
+def _check_area(program) -> str | None:
+    for bbox in _bboxes(program.statements):
+        if _bbox_area_km2(bbox) > MAX_AREA_KM2:
             return (
                 f"query rejected: bbox area exceeds {MAX_AREA_KM2:,} km2. "
                 "Narrow the bounding box."
             )
     return None
-
-
-def _envelope(state) -> dict[str, Any]:
-    timestamp = ""
-    if state:
-        timestamp = state[1].strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"timestamp_osm_base": timestamp, "copyright": COPYRIGHT}
-
-
-def _element(kind: str, row) -> dict[str, Any]:
-    object_id, tags, lat, lon, minlat, minlon, maxlat, maxlon = row
-    element: dict[str, Any] = {"type": kind, "id": object_id, "tags": tags or {}}
-    if kind == "node":
-        element["lat"] = lat
-        element["lon"] = lon
-    else:
-        element["center"] = {"lat": lat, "lon": lon}
-        element["bounds"] = {
-            "minlat": minlat, "minlon": minlon, "maxlat": maxlat, "maxlon": maxlon,
-        }
-    return element
 
 
 def create_app(database_url: str) -> FastAPI:
@@ -85,66 +74,31 @@ def create_app(database_url: str) -> FastAPI:
                 {"remark": "missing 'data' parameter"}, status_code=400
             )
         try:
-            query = parse(data)
+            program = parse(data)
         except QueryError as exc:
             return JSONResponse({"remark": f"parse error: {exc}"}, status_code=400)
 
-        area_error = _check_area(query)
+        area_error = _check_area(program)
         if area_error:
             return JSONResponse({"remark": area_error}, status_code=400)
 
         try:
             with connect() as conn:
                 state = get_state(conn)
-                envelope = _envelope(state)
-                if query.output == "count":
-                    return JSONResponse(_count_body(conn, query, envelope))
-                return JSONResponse(_elements_body(conn, query, envelope))
+                timestamp = state[1].strftime("%Y-%m-%dT%H:%M:%SZ") if state else ""
+                result = run_program(conn, program)
         except psycopg.Error as exc:
             return JSONResponse(
                 {"remark": f"database error: {type(exc).__name__}"}, status_code=503
             )
 
-    def _count_body(conn, query, envelope):
-        totals = {"node": 0, "way": 0, "relation": 0}
-        for statement in sqlmod.build_count(query):
-            with conn.cursor() as cur:
-                cur.execute(statement.sql, statement.params)
-                totals[statement.kind] = int(cur.fetchone()[0])
-        total = sum(totals.values())
-        return {
-            "version": 0.6,
-            "generator": GENERATOR,
-            "osm3s": envelope,
-            "elements": [
-                {
-                    "type": "count",
-                    "id": 0,
-                    "tags": {
-                        "nodes": str(totals["node"]),
-                        "ways": str(totals["way"]),
-                        "relations": str(totals["relation"]),
-                        "total": str(total),
-                    },
-                }
-            ],
-        }
-
-    def _elements_body(conn, query, envelope):
-        elements = []
-        for statement in sqlmod.build_elements(query):
-            with conn.cursor() as cur:
-                cur.execute(statement.sql, statement.params)
-                for row in cur.fetchall():
-                    elements.append(_element(statement.kind, row))
-        if query.limit is not None:
-            elements = elements[: query.limit]
-        return {
-            "version": 0.6,
-            "generator": GENERATOR,
-            "osm3s": envelope,
-            "elements": elements,
-        }
+        if program.out_format == "xml":
+            body = (count_xml(result.counts, timestamp) if result.count
+                    else to_xml(result.elements, timestamp, result.modes))
+            return Response(body, media_type="application/osm3s+xml")
+        if result.count:
+            return JSONResponse(count_json(result.counts, timestamp))
+        return JSONResponse(to_json(result.elements, timestamp, result.modes))
 
     @app.get("/api/interpreter")
     async def interpret_get(request: Request):

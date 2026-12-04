@@ -82,6 +82,9 @@ Three read-only HTML pages, no JavaScript, each with a JSON twin:
 | `/queue` | what is waiting to be looked up, what is backing off, what is held |
 | `/database` | how large the dataset is, split into entities and their dependencies |
 
+The query surface is documented, with its measured agreement against a real
+Overpass instance, in `docs/shim-compliance.md`.
+
 `/api/usage.json`, `/api/queue.json` and `/api/database.json` return the same
 data. The database counts are exact, so the page costs about a second over six
 million rows; it is a look-at-it-occasionally page, not a polling target.

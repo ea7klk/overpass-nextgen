@@ -153,9 +153,9 @@ def test_union_across_two_keys(client):
     assert tags["total"] == "3", tags
 
 def test_malformed_query_returns_400_not_empty(client):
-    r = client.post("/api/interpreter", data={"data": "[out:json];way(around:100,1,2);out;"})
+    r = client.post("/api/interpreter", data={"data": "[out:json];way(around:100;out;"})
     assert r.status_code == 400
-    assert "around" in r.text.lower() or "unsupported" in r.text.lower()
+    assert "parse error" in r.text.lower()
     assert "elements" not in r.text or '"elements": []' not in r.text
 
 def test_missing_data_parameter_returns_400(client):

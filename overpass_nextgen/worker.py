@@ -96,7 +96,12 @@ def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int
                         _timestamp(conn), resolve=None, target=key)
     if key in result.queued:
         # apply_diff could not write it and has queued it again. Deleting the
-        # row here would erase that fresh entry and abandon the work silently.
+        # row here would erase that fresh entry and abandon the work silently,
+        # but committing it untouched is just as wrong: claim() would hand the
+        # same key back on the next iteration, and the object would be re-fetched
+        # every ten seconds for as long as it stays unsatisfiable. It has to
+        # wait, and the wait has to grow.
+        _backoff(conn, key, f"incomplete after resolution: {', '.join(result.queued)}")
         conn.commit()
         LOG.info("still incomplete %s: %s", key, result.queued)
         return False
@@ -118,7 +123,15 @@ def _dequeue(conn, key: str) -> None:
         cur.execute("DELETE FROM enrichment_queue WHERE key = %s", (key,))
 
 
-def _backoff(conn, key: str, exc: Exception) -> None:
+def _backoff(conn, key: str, reason: Exception | str) -> None:
+    """Count the attempt and put the entry off for a while.
+
+    Quadratic at first, capped at an hour: a transient 429 clears in one or two
+    tries, while an object that is genuinely unsatisfiable costs one request an
+    hour instead of one every ten seconds.
+    """
+    message = (reason if isinstance(reason, str)
+               else f"{type(reason).__name__}: {reason}")
     with conn.cursor() as cur:
         cur.execute(
             """UPDATE enrichment_queue
@@ -126,7 +139,7 @@ def _backoff(conn, key: str, exc: Exception) -> None:
                    next_try_at = now() + (least(3600, 15 * (attempts + 1))) * interval '1 second',
                    last_error = %s
                WHERE key = %s""",
-            (f"{type(exc).__name__}: {exc}"[:500], key),
+            (message[:500], key),
         )
 
 

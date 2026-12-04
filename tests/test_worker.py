@@ -250,3 +250,56 @@ def test_worker_reserves_api_slots_globally(config, monkeypatch, tmp_path):
 
     assert worker.run("resolve", tmp_path / "c.json", once=True) == 0
     assert isinstance(captured["limiter"], DatabaseLimiter)
+
+
+def test_unfinished_resolution_backs_off_instead_of_spinning(conn, config):
+    """An object that cannot be completed must not be re-claimed immediately.
+
+    claim() returns the oldest entry whose next_try_at has passed. Leaving
+    next_try_at untouched after a resolution that could not write the object
+    means the very next loop iteration picks the same key again -- the same
+    fetch, every ten seconds, forever. That is a hot loop of API requests for an
+    object that may never be satisfiable.
+    """
+    import datetime as dt
+    from overpass_nextgen.worker import resolve_one
+    from tests.test_writer import relation
+
+    _state(conn)
+    _queue(conn, "relation:60", version=1)
+    client = StubClient([relation(60, [("way", 999)])])   # member way does not exist
+
+    resolve_one(conn, config[0], "relation:60", 1, client)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT attempts, next_try_at, last_error FROM enrichment_queue"
+                    " WHERE key = 'relation:60'")
+        attempts, next_try_at, last_error = cur.fetchone()
+    assert attempts == 1, "the attempt must be counted"
+    assert next_try_at > dt.datetime.now(dt.timezone.utc), "it must wait before retrying"
+    assert last_error and "incomplete" in last_error.lower()
+
+    # and the worker must not pick it up on the next pass
+    from overpass_nextgen.worker import claim
+    assert claim(conn) is None, "the entry must not be immediately reclaimable"
+
+
+def test_repeated_failures_widen_the_delay(conn, config):
+    """Backoff has to grow, or a permanent failure still costs a request a minute."""
+    from overpass_nextgen.worker import resolve_one
+    from tests.test_writer import relation
+
+    _state(conn)
+    _queue(conn, "relation:60", version=1)
+    client = StubClient([relation(60, [("way", 999)])])
+    waits = []
+    for _ in range(3):
+        with conn.cursor() as cur:
+            cur.execute("UPDATE enrichment_queue SET next_try_at = now() WHERE key='relation:60'")
+        conn.commit()
+        resolve_one(conn, config[0], "relation:60", 1, client)
+        with conn.cursor() as cur:
+            cur.execute("SELECT extract(epoch FROM next_try_at - now()) FROM enrichment_queue"
+                        " WHERE key='relation:60'")
+            waits.append(float(cur.fetchone()[0]))
+    assert waits[0] < waits[1] < waits[2], waits

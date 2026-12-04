@@ -140,11 +140,13 @@ spec:
             secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
         - name: WORKER_ENABLED
           value: "1"
-        # ingest only: applies diffs from planet.osm, which is the sanctioned
-        # bulk path. Roots needing enrichment are queued, not fetched, so no
-        # OSM API request is made. Switch to "all" once the OWG has answered.
+        # Both loops: apply the minutely diffs, and resolve what they queue.
+        # Every API request is spaced by the shared database limiter, so the
+        # 10-second floor holds even if another process is running. Enrichment
+        # was enabled before the OWG email was sent, on the operator's
+        # instruction; docs/owg-email.md and issue #9 still record it.
         - name: WORKER_MODE
-          value: "ingest"
+          value: "all"
         resources:
           requests: {cpu: 100m, memory: 256Mi}
           limits: {memory: 1Gi}

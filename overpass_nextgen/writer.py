@@ -238,22 +238,30 @@ def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] |
     fill = f"""
         UPDATE osm_relation r SET geom = s.g, bbox = s.b
         FROM (
-          SELECT m.rel_id, ST_Centroid(ST_Collect(m.g)) AS g,
-                 ST_Envelope(ST_Collect(m.g)) AS b
+          SELECT a.rel_id, ST_Centroid(a.parts) AS g,
+                 -- Built from the extent corners rather than ST_Envelope or a
+                 -- box2d cast: both keep the degenerate type, so a relation
+                 -- whose members collapse to one point yields a POINT, which
+                 -- cannot be stored in a Polygon column.
+                 ST_MakeEnvelope(ST_XMin(a.extent), ST_YMin(a.extent),
+                                 ST_XMax(a.extent), ST_YMax(a.extent), 4326) AS b
           FROM (
-            SELECT rm.rel_id, ST_SetSRID(ST_MakePoint(n.lon, n.lat), 4326) AS g
-            FROM relation_member rm JOIN osm_node n ON rm.type='n' AND n.id = rm.ref
-            {scope}
-            UNION ALL
-            SELECT rm.rel_id, w.geom
-            FROM relation_member rm JOIN osm_way w ON rm.type='w' AND w.id = rm.ref
-            WHERE w.geom IS NOT NULL {scope.replace('AND rm', 'AND rm') if scope else ''}
-            UNION ALL
-            SELECT rm.rel_id, c.bbox
-            FROM relation_member rm JOIN osm_relation c ON rm.type='r' AND c.id = rm.ref
-            WHERE c.bbox IS NOT NULL {scope}
-          ) m
-          GROUP BY m.rel_id
+            SELECT m.rel_id, ST_Collect(m.g) AS parts, ST_Extent(m.g) AS extent
+            FROM (
+              SELECT rm.rel_id, ST_SetSRID(ST_MakePoint(n.lon, n.lat), 4326) AS g
+              FROM relation_member rm JOIN osm_node n ON rm.type='n' AND n.id = rm.ref
+              {scope}
+              UNION ALL
+              SELECT rm.rel_id, w.geom
+              FROM relation_member rm JOIN osm_way w ON rm.type='w' AND w.id = rm.ref
+              WHERE w.geom IS NOT NULL {scope}
+              UNION ALL
+              SELECT rm.rel_id, c.bbox
+              FROM relation_member rm JOIN osm_relation c ON rm.type='r' AND c.id = rm.ref
+              WHERE c.bbox IS NOT NULL {scope}
+            ) m
+            GROUP BY m.rel_id
+          ) a
         ) s
         WHERE r.id = s.rel_id
           AND r.geom IS NULL
@@ -380,15 +388,18 @@ def apply_diff(
     from_db = sorted(referenced_anywhere - payload_keys)
     will_exist: set[str] = (set(from_db) - set(missing_refs(conn, from_db)))
 
+    roots_unresolved: list[DiffObject] = []
+
     # Roots may need enrichment. A failure here is transient: hold and retry.
-    roots_needing_fetch: list[DiffObject] = []
+    # The resolver's output is *not* treated as available here: whether it can
+    # actually be written is decided below, together with everything else.
     for obj in candidate_roots:
         missing = [r for r in obj.refs if r not in will_exist]
         if not missing:
             candidates_to_write.append(obj)
             continue
         if resolve is None:
-            roots_needing_fetch.append(obj)
+            roots_unresolved.append(obj)
             continue
         try:
             resolved = resolve(missing)
@@ -397,36 +408,48 @@ def apply_diff(
             hold(conn, obj.key, sequence, f"{type(exc).__name__}: {exc}")
             continue
         candidates_to_write.extend(resolved)
-        will_exist.update(o.key for o in resolved)
-        if [r for r in obj.refs if r not in will_exist]:
-            roots_needing_fetch.append(obj)
-        else:
-            candidates_to_write.append(obj)
+        candidates_to_write.append(obj)
 
-    # Decide what is writable, in dependency order, against what will exist.
-    # A root is held to the same standard as a dependency: an object written
-    # with a dangling reference is invisible forever, and if it is a relation
-    # its bbox is computed from the members that do exist, so it can surface in
-    # the wrong query.
+    # Decide what is writable against what will actually exist.
+    #
+    # Order by dependency, not by kind then id: relations contain relations, and
+    # a superroute sorted before its own members would be judged incomplete
+    # every time it was resolved -- re-queued forever, one API call at a time.
+    # Repeated passes over the remaining objects, adding each to the available
+    # set as it becomes writable, is the fixed point.
     writable: list[DiffObject] = []
-    for obj in _ordered(candidates_to_write):
-        if obj.kind != "node" and [r for r in obj.refs if r not in will_exist]:
-            if obj.key in existing:
-                result.held.append(obj.key)          # keep the stale-but-whole version
-            # Dropping this object invalidates anything that depends on it, so
-            # its key must not linger in will_exist -- otherwise a relation
-            # whose member way was just dropped would still be written.
-            will_exist.discard(obj.key)
-            enqueue(conn, obj, sequence)
-            result.queued.append(obj.key)
-            continue
-        writable.append(obj)
-        will_exist.add(obj.key)
+    remaining = list(candidates_to_write)
+    while remaining:
+        progressed = False
+        deferred: list[DiffObject] = []
+        for obj in remaining:
+            if obj.kind == "node" or not [r for r in obj.refs if r not in will_exist]:
+                writable.append(obj)
+                will_exist.add(obj.key)
+                progressed = True
+            else:
+                deferred.append(obj)
+        remaining = deferred
+        if not progressed:
+            break
 
-    # Queued roots whose closure could not be completed at all.
-    for obj in roots_needing_fetch:
+    queued_keys: set[str] = set()
+
+    def queue(obj: DiffObject) -> None:
+        """Queue once, however many reasons to."""
+        will_exist.discard(obj.key)              # it will not exist after this
+        if obj.key in queued_keys:
+            return
+        queued_keys.add(obj.key)
         enqueue(conn, obj, sequence)
         result.queued.append(obj.key)
+
+    for obj in remaining:
+        if obj.key in existing:
+            result.held.append(obj.key)          # keep the stale-but-whole version
+        queue(obj)
+    for obj in roots_unresolved:
+        queue(obj)
 
     writable_keys = {o.key for o in writable}
     result.applied = [o.key for o in candidate_roots if o.key in writable_keys]

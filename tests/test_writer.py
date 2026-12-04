@@ -462,3 +462,21 @@ def test_dependency_way_whose_nodes_arrive_with_it_is_written(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT node_count, ST_NPoints(geom) FROM osm_way WHERE id=20")
         assert cur.fetchone() == (2, 2)
+
+
+def test_relation_sorted_before_its_members_is_still_written(conn):
+    """Relations contain relations, and ids do not order them.
+
+    A superroute with a lower id than its own members was judged incomplete and
+    re-queued on every resolution: the write order was kind-then-id, so the
+    parent was always seen first and always deferred.
+    """
+    r = apply(conn, [relation(300, [("relation", 900)], {"communication:amateur_radio:pota": "X"})],
+              seq=1, resolve=lambda m: [relation(900, [("way", 10)]),
+                                        way(10, [1], {"highway": "path"}),
+                                        node(1, 50.0, 7.0)])
+    assert r.applied == ["relation:300"], "the parent must be written"
+    assert r.queued == [], "nothing may be re-queued"
+    with conn.cursor() as cur:
+        cur.execute("SELECT geom IS NOT NULL FROM osm_relation WHERE id=300")
+        assert cur.fetchone() == (True,)

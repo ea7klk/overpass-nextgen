@@ -40,13 +40,21 @@ def _selector_clause(selector: Selector, kind: str) -> tuple[str, list]:
     params: list = []
     if kind in ("way", "relation"):
         clauses.append("geom IS NOT NULL")
+    if kind == "relation":
+        clauses.append("bbox IS NOT NULL")
     if selector.bbox:
         south, west, north, east = selector.bbox
         if kind == "node":
             clauses.append("lat BETWEEN %s AND %s AND lon BETWEEN %s AND %s")
             params.extend([south, north, west, east])
         else:
-            clauses.append("geom && ST_MakeEnvelope(%s, %s, %s, %s, 4326)")
+            # Overpass selects a relation when any of its members intersects the
+            # bbox, not when its centre does. Filtering on the centre silently
+            # drops relations that straddle the edge -- measured against the
+            # production instance, which returns five where a centre filter
+            # returns one.
+            column = "bbox" if kind == "relation" else "geom"
+            clauses.append(f"{column} && ST_MakeEnvelope(%s, %s, %s, %s, 4326)")
             params.extend([west, south, east, north])
     if selector.key:
         if selector.value is None:

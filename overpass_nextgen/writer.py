@@ -180,9 +180,10 @@ def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] |
     clause = "WHERE rm.rel_id = ANY(%s)" if rel_ids is not None else ""
     params = (list(rel_ids),) if rel_ids is not None else ()
     sql = f"""
-        UPDATE osm_relation r SET geom = s.g
+        UPDATE osm_relation r SET geom = s.g, bbox = s.b
         FROM (
-          SELECT m.rel_id, ST_Centroid(ST_Collect(m.g)) AS g
+          SELECT m.rel_id, ST_Centroid(ST_Collect(m.g)) AS g,
+                 ST_Envelope(ST_Collect(m.g)) AS b
           FROM (
             SELECT rm.rel_id, ST_SetSRID(ST_MakePoint(n.lon, n.lat), 4326) AS g
             FROM relation_member rm JOIN osm_node n ON rm.type='n' AND n.id = rm.ref

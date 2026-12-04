@@ -30,9 +30,11 @@ CREATE TABLE IF NOT EXISTS osm_relation (
   tags         jsonb NOT NULL DEFAULT '{}'::jsonb,
   retained     boolean NOT NULL DEFAULT false,
   member_count int NOT NULL,
-  geom         geometry(Point,4326)
+  geom         geometry(Point,4326),      -- centre, for "out center"
+  bbox         geometry(Polygon,4326)     -- extent, for bbox filtering
 );
 CREATE INDEX IF NOT EXISTS osm_relation_geom ON osm_relation USING GIST (geom) WHERE retained;
+CREATE INDEX IF NOT EXISTS osm_relation_bbox ON osm_relation USING GIST (bbox) WHERE retained;
 
 CREATE TABLE IF NOT EXISTS way_node (
   way_id  bigint NOT NULL REFERENCES osm_way(id) ON DELETE CASCADE,

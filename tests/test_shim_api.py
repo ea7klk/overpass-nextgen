@@ -39,7 +39,9 @@ def client(conn):
         )
         cur.execute("INSERT INTO relation_member VALUES (20,0,'w',10,'')")
         cur.execute(
-            "UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.15, 50.95),4326) WHERE id=20"
+            "UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.15, 50.95),4326),"
+            " bbox = ST_Envelope(ST_Collect(ST_SetSRID(ST_MakePoint(7.0,50.9),4326),"
+            " ST_SetSRID(ST_MakePoint(7.3,51.0),4326))) WHERE id=20"
         )
         # a non-retained dependency node far away: must never be returned
         cur.execute("INSERT INTO osm_node (id, lat, lon, retained) VALUES (4, 10.0, 10.0, false)")
@@ -109,6 +111,32 @@ def test_get_method_works(client):
     q = f'[out:json];nwr["communication:amateur_radio:pota"]({BBOX});out count;'
     r = client.get("/api/interpreter", params={"data": q})
     assert r.status_code == 200 and r.json()["elements"][0]["type"] == "count"
+
+def test_relation_selected_by_extent_not_centre(client, conn):
+    """Overpass returns a relation when any member intersects the bbox.
+
+    Measured against production: filtering on the centre drops relations that
+    straddle the edge, which is why relations carry an extent as well as a
+    centre.
+    """
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO osm_node (id, lat, lon) VALUES (900, 50.0, 7.0)")
+        cur.execute(
+            "INSERT INTO osm_relation (id, tags, retained, member_count) VALUES (30, %s, true, 2)",
+            (Jsonb({"communication:amateur_radio:pota": "EDGE"}),),
+        )
+        cur.execute("INSERT INTO relation_member VALUES (30,0,'n',900,'')")
+        # centre far outside the query bbox; extent crosses into it
+        cur.execute(
+            "UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.0, 50.0),4326),"
+            " bbox = ST_Envelope(ST_Collect(ST_SetSRID(ST_MakePoint(7.0,50.0),4326),"
+            " ST_SetSRID(ST_MakePoint(7.2,50.95),4326))) WHERE id = 30"
+        )
+    conn.commit()
+    q = f'[out:json];nwr["communication:amateur_radio:pota"]({BBOX});out count;'
+    tags = client.post("/api/interpreter", data={"data": q}).json()["elements"][0]["tags"]
+    assert tags["relations"] == "2", tags
+
 
 def test_keyless_selector_returns_retained_objects(client):
     """pota-api sends node(s,w,n,e) with no tag filter."""

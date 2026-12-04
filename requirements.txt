@@ -1,0 +1,5 @@
+psycopg[binary]==3.3.9
+fastapi==0.165.1
+uvicorn[standard]==0.42.0
+lxml==6.1.0
+python-multipart==0.0.20

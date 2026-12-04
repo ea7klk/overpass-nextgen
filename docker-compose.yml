@@ -1,0 +1,30 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: nextgen
+      POSTGRES_PASSWORD: nextgen
+      POSTGRES_DB: nextgen
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nextgen"]
+      interval: 5s
+      retries: 10
+
+  shim:
+    build: {context: ., target: shim}
+    environment:
+      DATABASE_URL: postgresql://nextgen:nextgen@db:5432/nextgen
+    ports: ["8080:8080"]
+    depends_on:
+      db: {condition: service_healthy}
+
+  worker:
+    build: {context: ., target: worker}
+    command: ["python", "-m", "overpass_nextgen.worker", "--config", "/etc/nextgen.json"]
+    environment:
+      DATABASE_URL: postgresql://nextgen:nextgen@db:5432/nextgen
+    volumes:
+      - ./config.example.json:/etc/nextgen.json:ro
+    depends_on:
+      db: {condition: service_healthy}

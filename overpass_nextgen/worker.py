@@ -1,0 +1,191 @@
+"""The two loops: ingest diffs, and drain the enrichment queue.
+
+They are separate because of the 10-second request floor. Resolving inside the
+ingest transaction would hold it open for tens of seconds, block autovacuum and
+stall the cursor behind a third party's latency.
+
+The cursor may therefore advance past a diff whose roots are still queued: the
+queue row is the durable record of outstanding work, which is equivalent to a
+cursor for the no-data-loss guarantee.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import psycopg
+
+from .config import Config, load_config
+from .db import apply_schema, connect, get_state
+from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
+from .limiter import SpacedLimiter
+from .parse import parse_diff
+from .resolve import ApiClient, resolver_for
+from .writer import apply_diff, hold, rebuild_geometry, rebuild_relation_geometry
+
+LOG = logging.getLogger("overpass_nextgen")
+
+
+@dataclass
+class Outcome:
+    sequence: int
+    applied: list[str]
+    queued: list[str]
+    held: list[str]
+
+
+def ingest_once(conn: psycopg.Connection, config: Config, state_dir: Path,
+                resolver=None) -> Outcome | None:
+    """Fetch and apply the next diff. Returns None when already current."""
+    state = get_state(conn)
+    if state is None:
+        raise RuntimeError("no replication state; run bootstrap first")
+    sequence = state[0] + 1
+    try:
+        remote = fetch_state(config.minute_base_url, sequence)
+    except FeedError:
+        return None                      # feed has not published it yet
+    path = fetch_diff(config.minute_base_url, sequence,
+                      state_dir / "diffs" / f"{sequence:09d}.osc")
+    objects = parse_diff(path)
+    result = apply_diff(conn, config.tag_key_prefix, objects, sequence,
+                        remote.timestamp, resolve=resolver)
+    path.unlink(missing_ok=True)         # applied; no need to keep the raw diff
+    return Outcome(sequence, result.applied, result.queued, result.held)
+
+
+def claim(conn: psycopg.Connection) -> tuple[str, int] | None:
+    now = time.time()
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT key, version FROM enrichment_queue
+               WHERE next_try_at <= now() ORDER BY next_try_at LIMIT 1"""
+        )
+        row = cur.fetchone()
+    return (row[0], int(row[1])) if row else None
+
+
+def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int,
+                client: ApiClient) -> bool:
+    """Resolve one queued root. Returns True when the queue entry is finished."""
+    kind, _, raw_id = key.partition(":")
+    object_id = int(raw_id)
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1")          # ensure the session is live
+    current = _current_version(conn, kind, object_id)
+    if current is not None and current > version:
+        # A newer version landed while this was queued; the work is obsolete.
+        _dequeue(conn, key); conn.commit()
+        LOG.info("discarded stale queue entry %s (v%s < v%s)", key, version, current)
+        return True
+    try:
+        objects = client.full(kind, object_id)
+    except Exception as exc:             # transient
+        _backoff(conn, key, exc); conn.commit()
+        return False
+    result = apply_diff(conn, config.tag_key_prefix, objects, _sequence(conn),
+                        _timestamp(conn), resolve=None)
+    _dequeue(conn, key); conn.commit()
+    LOG.info("resolved %s: applied=%s queued=%s", key, result.applied, result.queued)
+    return True
+
+
+def _current_version(conn, kind: str, object_id: int) -> int | None:
+    table = {"node": "osm_node", "way": "osm_way", "relation": "osm_relation"}[kind]
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT version FROM {table} WHERE id = %s", (object_id,))
+        row = cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else None
+
+
+def _dequeue(conn, key: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM enrichment_queue WHERE key = %s", (key,))
+
+
+def _backoff(conn, key: str, exc: Exception) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE enrichment_queue
+               SET attempts = attempts + 1,
+                   next_try_at = now() + (least(3600, 15 * (attempts + 1))) * interval '1 second',
+                   last_error = %s
+               WHERE key = %s""",
+            (f"{type(exc).__name__}: {exc}"[:500], key),
+        )
+
+
+def _sequence(conn) -> int:
+    return get_state(conn)[0]
+
+
+def _timestamp(conn) -> str:
+    return get_state(conn)[1].strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run(mode: str, config_path: Path, once: bool = False) -> int:
+    import os
+    if os.environ.get("WORKER_ENABLED", "1") != "1" and not once:
+        # Sleep rather than exit: an exiting container restarts forever and
+        # shows as CrashLoopBackOff, which hides the real state from operators.
+        LOG.info("WORKER_ENABLED is not 1; idling")
+        while True:
+            time.sleep(3600)
+    config = load_config(config_path)
+    config.state_dir.mkdir(parents=True, exist_ok=True)
+    conn = connect(config.database_url)
+    apply_schema(conn)
+    limiter = SpacedLimiter(config.request_interval_seconds)
+    client = ApiClient(
+        base_url=config.osm_api_base,
+        user_agent=config.osm_api_user_agent,
+        referer=config.osm_api_referer,
+        limiter=limiter,
+        max_connections=config.osm_api_max_connections,
+        batch_size=config.osm_api_batch_size,
+        timeout=config.http_timeout_seconds,
+    )
+    try:
+        while True:
+            did_work = False
+            if mode in ("ingest", "all"):
+                try:
+                    while ingest_once(conn, config, config.state_dir) is not None:
+                        did_work = True
+                except FeedError as exc:
+                    LOG.warning("feed unavailable: %s", exc)
+            if mode in ("resolve", "all"):
+                item = claim(conn)
+                if item:
+                    did_work = True
+                    resolve_one(conn, config, item[0], item[1], client)
+            if once and not did_work:
+                return 0
+            if not did_work:
+                time.sleep(5 if mode == "all" else 30)
+            if once:
+                return 0
+    finally:
+        conn.close()
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--mode", default="all", choices=("ingest", "resolve", "all"))
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    return run(args.mode, args.config, once=args.once)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

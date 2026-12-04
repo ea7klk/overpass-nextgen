@@ -1,0 +1,67 @@
+"""Database helpers: schema application and small accessors."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import psycopg
+
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+# Objects that must be dropped to reach a clean slate. Order matters only for the
+# FK-bearing edge tables, which are dropped first.
+_TABLES = (
+    "way_node",
+    "relation_member",
+    "osm_node",
+    "osm_way",
+    "osm_relation",
+    "replication_state",
+    "enrichment_queue",
+    "held_root",
+)
+
+
+def connect(database_url: str) -> psycopg.Connection:
+    return psycopg.connect(database_url, autocommit=False)
+
+
+def apply_schema(conn: psycopg.Connection) -> None:
+    with conn.cursor() as cur:
+        cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
+    conn.commit()
+
+
+def reset_schema(conn: psycopg.Connection) -> None:
+    """Drop and recreate everything. Tests only."""
+    with conn.cursor() as cur:
+        for table in _TABLES:
+            cur.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
+    apply_schema(conn)
+
+
+def get_state(conn: psycopg.Connection) -> tuple[int, object] | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT sequence, timestamp FROM replication_state WHERE id")
+        row = cur.fetchone()
+    return (int(row[0]), row[1]) if row else None
+
+
+def set_state(conn: psycopg.Connection, sequence: int, timestamp: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO replication_state (id, sequence, timestamp)
+               VALUES (true, %s, %s)
+               ON CONFLICT (id) DO UPDATE
+                 SET sequence = EXCLUDED.sequence, timestamp = EXCLUDED.timestamp""",
+            (sequence, timestamp),
+        )
+
+
+def counts(conn: psycopg.Connection) -> dict[str, int]:
+    with conn.cursor() as cur:
+        out = {}
+        for table in ("osm_node", "osm_way", "osm_relation", "way_node", "relation_member"):
+            cur.execute(f"SELECT count(*) FROM {table}")
+            out[table] = int(cur.fetchone()[0])
+    return out

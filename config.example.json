@@ -1,0 +1,13 @@
+{
+  "tag_key_prefix": "communication:amateur_radio",
+  "database_url": "postgresql://nextgen:nextgen@localhost:5432/nextgen",
+  "state_dir": "/var/lib/nextgen/state",
+  "minute_base_url": "https://planet.openstreetmap.org/replication/minute/",
+  "osm_api_base": "https://api.openstreetmap.org/api/0.6",
+  "osm_api_user_agent": "overpass-nextgen/1.0 (+https://github.com/ea7klk/overpass-nextgen; ops@example.org)",
+  "osm_api_referer": "https://github.com/ea7klk/overpass-nextgen",
+  "request_interval_seconds": 10,
+  "osm_api_max_connections": 2,
+  "osm_api_batch_size": 500,
+  "max_resolve_depth": 4
+}

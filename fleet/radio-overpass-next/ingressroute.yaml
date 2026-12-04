@@ -1,0 +1,15 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: overpass-next
+  namespace: radio-overpass-next
+spec:
+  entryPoints: [websecure]
+  routes:
+  - kind: Rule
+    match: Host(`overpass-next.ea7klk.es`)
+    services:
+    - name: overpass-next-shim
+      port: 80
+  tls:
+    certResolver: acmeresolver

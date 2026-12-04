@@ -1,0 +1,30 @@
+# The database is the system of record, so it uses the Retain storage class.
+# The default `local-path` class has reclaimPolicy: Delete, and a mistaken
+# `kubectl delete pvc` must not destroy it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: overpass-next-postgis
+  namespace: radio-overpass-next
+  labels:
+    app.kubernetes.io/component: database
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: retained-local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: overpass-next-state
+  namespace: radio-overpass-next
+  labels:
+    app.kubernetes.io/component: state
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi

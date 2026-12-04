@@ -1,0 +1,75 @@
+CREATE EXTENSION IF NOT EXISTS postgis;
+
+CREATE TABLE IF NOT EXISTS osm_node (
+  id       bigint PRIMARY KEY,
+  version  int,
+  lat      double precision NOT NULL,
+  lon      double precision NOT NULL,
+  tags     jsonb NOT NULL DEFAULT '{}'::jsonb,
+  retained boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS osm_node_root_bbox ON osm_node (lat, lon) WHERE retained;
+CREATE INDEX IF NOT EXISTS osm_node_tags ON osm_node USING GIN (tags jsonb_path_ops) WHERE retained;
+
+CREATE TABLE IF NOT EXISTS osm_way (
+  id         bigint PRIMARY KEY,
+  version    int,
+  tags       jsonb NOT NULL DEFAULT '{}'::jsonb,
+  retained   boolean NOT NULL DEFAULT false,
+  node_count int NOT NULL,
+  geom       geometry(LineString,4326),
+  CONSTRAINT way_geom_complete CHECK (
+    geom IS NULL OR ST_NPoints(geom) = node_count
+  )
+);
+CREATE INDEX IF NOT EXISTS osm_way_geom ON osm_way USING GIST (geom) WHERE retained;
+
+CREATE TABLE IF NOT EXISTS osm_relation (
+  id           bigint PRIMARY KEY,
+  version      int,
+  tags         jsonb NOT NULL DEFAULT '{}'::jsonb,
+  retained     boolean NOT NULL DEFAULT false,
+  member_count int NOT NULL,
+  geom         geometry(Point,4326)
+);
+CREATE INDEX IF NOT EXISTS osm_relation_geom ON osm_relation USING GIST (geom) WHERE retained;
+
+CREATE TABLE IF NOT EXISTS way_node (
+  way_id  bigint NOT NULL REFERENCES osm_way(id) ON DELETE CASCADE,
+  pos     int    NOT NULL,
+  node_id bigint NOT NULL,
+  PRIMARY KEY (way_id, pos)
+);
+CREATE INDEX IF NOT EXISTS way_node_node ON way_node (node_id);
+
+CREATE TABLE IF NOT EXISTS relation_member (
+  rel_id bigint  NOT NULL REFERENCES osm_relation(id) ON DELETE CASCADE,
+  pos    int     NOT NULL,
+  type   char(1) NOT NULL,
+  ref    bigint  NOT NULL,
+  role   text    NOT NULL DEFAULT '',
+  PRIMARY KEY (rel_id, pos)
+);
+CREATE INDEX IF NOT EXISTS relation_member_ref ON relation_member (type, ref);
+
+CREATE TABLE IF NOT EXISTS replication_state (
+  id        boolean PRIMARY KEY DEFAULT true CHECK (id),
+  sequence  bigint NOT NULL,
+  timestamp timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS enrichment_queue (
+  key         text PRIMARY KEY,
+  version     int  NOT NULL,
+  first_seen  bigint NOT NULL,
+  attempts    int  NOT NULL DEFAULT 0,
+  next_try_at timestamptz NOT NULL DEFAULT now(),
+  last_error  text
+);
+
+CREATE TABLE IF NOT EXISTS held_root (
+  key        text PRIMARY KEY,
+  since      bigint NOT NULL,
+  attempts   int NOT NULL DEFAULT 0,
+  last_error text
+);

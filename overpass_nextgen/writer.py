@@ -257,6 +257,10 @@ def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] |
         ) s
         WHERE r.id = s.rel_id
           AND r.geom IS NULL
+          -- Every present row resolving is not enough: if the row set is short
+          -- of the members upstream says the relation has, the remaining rows
+          -- all resolve and the extent is measured from an incomplete set.
+          AND r.member_count = (SELECT count(*) FROM relation_member rm WHERE rm.rel_id = r.id)
           AND NOT EXISTS (
               SELECT 1 FROM relation_member rm
               LEFT JOIN osm_node n ON rm.type='n' AND n.id = rm.ref

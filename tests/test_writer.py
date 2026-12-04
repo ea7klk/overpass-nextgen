@@ -411,3 +411,28 @@ def test_node_move_redraws_ancestor_relation_geometry(conn):
         after = cur.fetchone()[0]
     assert after != before
     assert "40" in after, "the superroute extent must cover the moved node"
+
+
+def test_relation_short_of_its_member_rows_gets_no_geometry(conn):
+    """member_count is upstream truth: fewer rows than it declares is short.
+
+    Every row resolving is not enough. If a member row is missing -- because its
+    target was deleted, or was never fetched -- the remaining rows all resolve
+    and the bbox is measured from an incomplete member set, which is the same
+    wrong extent by another route.
+    """
+    from overpass_nextgen.writer import rebuild_relation_geometry
+
+    apply(conn, [relation(100, [("way", 10)], {"communication:amateur_radio:sota": "A"})],
+          seq=1, resolve=lambda m: [way(10, [1, 2], {"highway": "path"}),
+                                    node(1, 50.0, 7.0), node(2, 50.2, 7.4)])
+    _insert_relation(conn, 400, [("r", 100)])
+    with conn.cursor() as cur:
+        cur.execute("UPDATE osm_relation SET member_count = 2 WHERE id = 400")
+    conn.commit()
+
+    rebuild_relation_geometry(conn, [400])
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT geom, bbox FROM osm_relation WHERE id=400")
+        assert cur.fetchone() == (None, None)

@@ -77,49 +77,57 @@ This is the sentence that matters:
 
 The design's RESOLVE step (issue 03) uses `GET /api/0.6/nodes?nodes=…`,
 `/way/{id}/full` and `/relation/{id}/full` **purely read-only**. That is
-squarely inside the discouraged category.
+squarely inside the discouraged category, and the policy separately directs bulk
+users to the download service.
 
-It is also, separately, what the policy directs bulk users away from:
+### Decision: proceed anyway, with mitigations, pending an OWG answer
 
-> "Large or frequent data users must use the download service 'planet.osm' or
-> other alternatives described below."
+**Status: accepted risk, taken by the project owner on 2026-12-04. This is not a
+finding that the use is sanctioned. It is not.**
 
-### Why this is uncomfortable, and why it is not fatal
+The reasoning, recorded so it can be re-examined:
 
-Our measured volume is **~2–7 requests per day**, on two connections, each
-~110 ms. That is not "large or frequent" by any reading, and it cannot plausibly
-affect the service level for others. So the *load* clauses are satisfied.
+- the volume is ~2-7 requests/day, which cannot plausibly affect the service
+  level for other users — the policy's own concern;
+- requests are spaced by a **hard minimum interval of 10 seconds**, so even a
+  pathological burst is capped at 6 requests/minute;
+- every request carries an identifying `User-Agent` with a contact address and a
+  `Referer`, so the traffic is attributable to a reachable operator;
+- backoff honours `Retry-After`; there are no tight retry loops;
+- the overwhelming majority of data comes from `planet.osm`, not from the API.
 
-But "not for read-only purposes or projects" is categorical, not
-volume-dependent. Relying on being too small to notice is not a compliance
-posture — it is a hope. The policy gives the remedy in the same document:
+What is **not** claimed: that this is permitted. The sentence is categorical and
+does not carve out small users. If the OWG says no, the fallbacks in §4 apply and
+this decision is reversed.
 
-> "please discuss your requirement with system administrators … prior to
-> starting."
+**The email is still required.** The policy asks that requirements be discussed
+before starting, and that request has not been satisfied by deciding to proceed.
+A draft is in [`owg-email.md`](owg-email.md); sending it is tracked in GitHub
+issue #9. Sending it is not optional and not a formality — it is the difference
+between an unstated assumption and a conversation with the operators.
 
-### Required action before deployment
+### Why the 10-second interval
 
-**Contact the OSMF Operations Working Group and describe the use case**, before
-the first production run. Channels named in the policy: the wiki page for the
-policy, or the OWG IRC channel. `operations@osmfoundation.org` is the OWG's
-published contact for policy matters.
+The policy sets no numeric rate limit, so the interval is our own conservative
+choice, not a compliance threshold. It is chosen so that:
 
-State, factually:
+- throughput is bounded regardless of queue depth or a bug in the caller;
+- with ~110 ms response times only one request is ever in flight, so the
+  "maximum of 2 download threads" allowance is never approached;
+- the visible load is indistinguishable from an occasional human query.
 
-- read-only lookups, no editing, no writes;
-- ~2–7 requests/day, maximum 2 concurrent connections;
-- a descriptive `User-Agent` and a `Referer`;
-- the bulk of the data comes from `planet.osm` (94 GB snapshot + minutely
-  diffs), and the API is only for objects absent from local state;
-- the project is non-commercial and serves two small public map tools.
+The limiter is tested for two properties (`docs/measurements.md` §14):
 
-This is a five-minute email that converts an unstated assumption into a
-documented, sanctioned use. It should be a **gate on issue 03**, not a
-post-deployment nicety.
+1. **no two request starts closer than the interval**, including when several
+   callers contend;
+2. **no credit banking** — a long idle period does not buy a burst afterwards.
 
-If the answer is "no", or no answer arrives, the fallbacks are §4.
+Property 2 is the one that is usually missed. A naive token bucket accumulates
+credits and releases a burst after idleness; that is the worst possible behaviour
+for a shared service.
 
----
+The limiter must be **process-global and shared**, not per-worker. Two workers
+each spacing 10 seconds would produce a 5-second effective interval.
 
 ## 4. Fallbacks if the API is not available
 
@@ -189,10 +197,29 @@ a worker that sends nothing is less identifiable than one that sends its project
 page. Document the choice in the resolver code so a future reader does not
 "clean up" the header as unused.
 
+### Request spacing — 10 seconds minimum
+
+**At most one request may start per 10 seconds, globally.**
+
+- Enforced by a shared limiter, not per worker. Two workers each spacing 10 s
+  would give a 5 s effective interval, which is not what was decided.
+- The spacing applies to request **starts**, not completions.
+- No credit banking: after an idle hour the next request goes immediately, and
+  the one after it waits the full 10 s. A token bucket that accumulates credit
+  would release a burst — the opposite of the intent.
+- Because 10 s is far longer than the ~110 ms response time, only one request is
+  ever in flight. The 2-connection allowance below is therefore never approached
+  in practice, but the semaphore stays as a guard.
+
+This is a project decision, not a policy requirement — the policy documents no
+numeric limit. It is chosen to make the load unambiguously negligible.
+
 ### Concurrency
 
-Maximum **2** connections. Enforce with a semaphore in the HTTP client, not by
-convention. Assert it in a test.
+Maximum **2** connections, as a hard guard. Enforce with a semaphore in the HTTP
+client, not by convention. Assert it in a test. With 10-second spacing this is
+redundant in practice and exists so that a future change to the interval cannot
+silently exceed the documented allowance.
 
 ### Attribution
 
@@ -219,9 +246,14 @@ client becomes a problem.
 
 Run through this before issue 03 is closed and again before cutover (issue 08).
 
-- [ ] OWG contacted, use case described, response recorded **in issue 03**
+- [ ] OWG email sent (draft in `owg-email.md`); response recorded in issue #9
+      and in §3. **Required, not optional** — proceeding without it is an
+      unmitigated accepted risk
 - [ ] `User-Agent` includes application name, version, and a contact URL
 - [ ] `Referer` set to the project URL, with a comment explaining why
+- [ ] Shared limiter enforces >= 10 s between request starts, process-global
+- [ ] Test asserts no two starts are closer than the interval
+- [ ] Test asserts no credit banking after idle
 - [ ] Semaphore caps concurrency at 2; a test asserts it
 - [ ] Batch size 500 (measured URI ceiling ~725; 1000 → HTTP 414)
 - [ ] 429/5xx backoff with `Retry-After`; no tight retries
@@ -238,8 +270,12 @@ Stated plainly so it is not mistaken for settled:
 
 - **No published numeric rate limit exists.** Anything claimed about
   requests/second would be invented. The policy is qualitative.
-- **The OWG's likely answer is unknown.** This design assumes use is acceptable
-  at this volume; that has not been confirmed by them.
+- **The OWG's answer is unknown.** The project has decided to proceed before
+  receiving one (§3). If the answer is negative, the decision is reversed and a
+  fallback from §4 applies.
+- **Whether 10-second spacing is "enough" is a judgement, not a measurement.**
+  It is defensible at this volume but it is not a threshold the operators have
+  set, because they have not published one.
 - **The policy can change**, including with immediate effect, and access can be
   withdrawn from commercial users especially. This project is not commercial,
   but the withdrawal clause is unconditional in principle.

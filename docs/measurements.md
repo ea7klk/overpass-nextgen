@@ -367,3 +367,34 @@ CronJob        overpass-radio-replication, SUSPENDED
 
 The CronJob is suspended because it rebuilds the database every four hours
 without the compression flag, which would undo the size reduction.
+
+## 14. Request-spacing limiter
+
+The 10-second floor (design §7) was tested on its own, at a short interval so the
+test runs fast. Two properties matter, and the second is the one naive
+implementations get wrong.
+
+**No two request starts closer than the interval, under contention.** Six
+threads contending for a 200 ms interval:
+
+```
+start gaps (ms): [200, 200, 200, 200, 200]
+min gap: 200 ms  expected >= 200
+PASS: no two requests started closer than the interval
+```
+
+**No credit banking after idleness.** A token bucket that accumulates credit
+releases a burst after a quiet period — the worst behaviour for a shared
+service. With the reserve-inside-the-lock approach:
+
+```
+first: waited 0 ms
+after idle #1: waited 0 ms        -- 1 s idle, goes immediately
+  -> idle then immediate: 0 ms
+after idle #2: waited 150 ms      -- and the next one still waits the full interval
+PASS: no credit banking - idle time does not buy a burst
+```
+
+The implementation reserves the slot *inside* the lock before sleeping. Sleeping
+outside the lock without reserving lets several callers wake simultaneously and
+fire together.

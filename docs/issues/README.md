@@ -9,7 +9,7 @@ once the schema exists.
 | --- | --- | --- |
 | 01 | PostGIS schema and configuration | — |
 | 02 | Diff ingestion and root extraction | 01 |
-| 03 | Enrichment resolver (OSM API) | 01, plus external gate #9 |
+| 03 | Enrichment resolver (OSM API) | 01 |
 | 04 | Writer: transaction, completeness, deletion, cursor | 02, 03 |
 | 05 | Propagation, demotion, and dependency collection | 04 |
 | 06 | Bootstrap from the planet PBF | 04 |
@@ -32,21 +32,20 @@ Recorded here so they are not relitigated during implementation:
 | planet PBF after bootstrap | kept — it is the only independent recovery source |
 | permanently unresolvable root | held indefinitely, surfaced in status, never written incomplete |
 | old rebuild CronJob | removed after two weeks of clean running |
-| OSM API use for read-only enrichment | **not yet sanctioned.** OWG must be contacted before #03 is implemented. See `../policy-compliance.md` §3 |
+| OSM API use for read-only enrichment | **accepted risk, not sanctioned.** Proceed at ~2-7 req/day with a 10-second request floor. OWG email required before the first production run |
 
-## External gates
+## Operator action (not a code gate)
 
-Issue **#03 is also blocked by GitHub issue #9**, which has no brief here: it is
-the OSMF Operations Working Group contact. It carries no code, so a local brief
-would be ceremony — the gate is an email and an answer.
+**GitHub issue #9: send the email to the OSMF Operations Working Group.** Draft
+with the expected volume is in [`../owg-email.md`](../owg-email.md).
 
-Issue **#03 is blocked on an answer from the OSMF Operations Working Group.**
-OSM's API Usage Policy says the editing API is "not for read-only purposes or
-projects", and asks that requirements be discussed with the OWG before starting.
-That is a real gate, not a formality — the fallbacks if the answer is no are in
-`../policy-compliance.md` §4, and they all cost more than the email.
+It does not block implementation — the owner has accepted the risk and the
+resolver is built regardless — but it must be sent **before the first production
+enrichment run**. The policy asks for prior discussion, and deciding to proceed
+does not satisfy that. If the answer is negative, reverse the decision and pick a
+fallback from `../policy-compliance.md` §4.
 
-Nothing else is externally gated.
+#9 has no local brief because it carries no code: it is an email and a reply.
 
 ## Definition of done
 

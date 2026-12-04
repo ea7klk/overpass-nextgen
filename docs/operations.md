@@ -62,11 +62,15 @@ one transaction, and advances the cursor.
 ### Health
 
 ```
-replication_state.sequence     last applied
-upstream state.txt             current upstream
+replication_state.sequence        last applied
+upstream state.txt                current upstream
 lag = upstream - sequence
-SELECT count(*) FROM held_root held roots
+SELECT count(*) FROM enrichment_queue   queued roots
+SELECT count(*) FROM held_root          held roots
 ```
+
+`enrichment_queue` drains at roughly one root per 10 seconds by design. A few
+queued roots is normal; a queue that grows for hours is not.
 
 - **lag < 5 min** — normal.
 - **lag growing, worker alive** — enrichment is stuck. Check `held_root` and API
@@ -125,6 +129,10 @@ If the failures are `429`, check the volume log first. OSM publishes no numeric
 rate limit, so a 429 means you are affecting someone else's service level —
 back off, do not add connections. See `policy-compliance.md` §2.
 
+The resolver already spaces requests by at least 10 seconds and caps concurrency
+at 2. If that is not enough, the answer is to stop and ask the OWG — not to widen
+either limit.
+
 ### Disk pressure
 
 Steady state is ~1.2 GB plus the 94 GB PBF. Growth means something is wrong:
@@ -152,7 +160,9 @@ Manual only, never scheduled.
 | write a retained object with unresolved refs | geometry that is wrong and undetectable |
 | drop the `way_geom_complete` CHECK to make a write pass | removes the only structural guarantee |
 | point the resolver at public Overpass | unreliable, and its operators ask automation not to |
-| begin production enrichment before the OWG has answered | read-only use of the editing API is not sanctioned by policy; see `policy-compliance.md` |
+| begin the first production enrichment run before sending the OWG email | the policy asks for prior discussion; the decision to proceed does not substitute for it |
 | strip the `User-Agent` or `Referer` from resolver requests | both are explicit policy requirements |
+| lower the 10-second request interval to "go faster" | it is the main mitigation for an already-unsanctioned use |
+| add a second resolver worker without a shared limiter | two workers spacing 10 s each gives a 5 s effective interval |
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
 | delete the planet PBF before the soak completes | removes the only independent recovery source |

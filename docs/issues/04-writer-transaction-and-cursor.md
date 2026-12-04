@@ -11,7 +11,7 @@
 The component that decides whether the database is correct. Everything else is
 plumbing around it.
 
-Four rules govern it:
+Six rules govern it:
 
 1. **Dependencies are written before the object that needs them**, in type order
    (nodes → ways → relations → roots).
@@ -46,12 +46,8 @@ for obj in deleted:
 for root in roots:
     missing := test(config, root.refs)          # SQL, 0.1 ms
     if missing:
-        resolved = resolve(config, missing)     # OSM API
-        to_write.extend(resolved)               # nodes, ways, relations
-        missing = test(config, root.refs)       # re-check after resolution
-    if missing:
-        held.append(root)                       # do not write
-        continue
+        enqueue(tx, root)                       # durable, paced by 03
+        continue                                # do not write it yet
     to_write.append(root)
 
 with transaction() as tx:
@@ -67,6 +63,12 @@ verify(config, roots, deleted)                  # post-commit check
 
 Note the cursor write is **inside** the transaction. If the write rolls back, so
 does the cursor. This is the property Overpass's `update_from_dir` cannot offer.
+
+**Resolution does not happen here.** A root needing enrichment is enqueued and
+the cursor advances anyway — the queue row is the durable record of outstanding
+work, which is equivalent to a cursor for the no-data-loss guarantee. The reason
+is the 10-second request floor (03): resolving inline would hold a transaction
+open for 10-30 seconds and stall the whole pipeline behind a third party.
 
 ### TEST
 

@@ -38,8 +38,14 @@ rather than merely discouraged.
 this, stale edges make referenced objects look live forever and orphan
 collection silently stops working — reproduced and measured in `design.md` §8.
 
-**`held_root`.** Roots that cannot yet be completed. They are not written to the
-object tables at all; they are recorded here and retried.
+**`enrichment_queue` and `held_root`.** Two distinct waiting states:
+
+- `enrichment_queue` — roots awaiting enrichment, drained by the resolver at a
+  minimum of 10 seconds per request (03). Expected to succeed.
+- `held_root` — roots whose resolution failed repeatedly. Retried each cycle and
+  surfaced in status; never written incomplete.
+
+Neither is written to the object tables, so no query can serve them.
 
 ### Config
 

@@ -162,6 +162,16 @@ CREATE TABLE replication_state (
   timestamp timestamptz NOT NULL
 );
 
+-- roots awaiting enrichment; the resolver drains this at >= 10 s per request
+CREATE TABLE enrichment_queue (
+  key         text PRIMARY KEY,          -- 'way:123'
+  version     int  NOT NULL,
+  first_seen  bigint NOT NULL,
+  attempts    int  NOT NULL DEFAULT 0,
+  next_try_at timestamptz NOT NULL DEFAULT now(),
+  last_error  text
+);
+
 -- roots we cannot yet complete; held, never served
 CREATE TABLE held_root (
   key        text PRIMARY KEY,
@@ -334,23 +344,17 @@ Three primary-key lookups. No bloom filter, no in-memory set, no `out ids`
 round trip — the index *is* the known set. This removes a whole component from
 the earlier design.
 
-### RESOLVE — OSM API
+### RESOLVE — OSM API, decoupled from the write path
 
 External Overpass is excluded: measured HTTP 502 "at capacity" repeatedly, and
 its own error page directs automated users elsewhere.
 
-**Policy caveat, unresolved.** The OSM API Usage Policy states that the editing
-API is "provided in order to edit the map data, **not** for read-only purposes or
-projects". This resolver is read-only. At ~2-7 requests/day it cannot affect
-service levels, but the sentence is categorical and the policy's own remedy is to
-discuss the requirement with the OSMF Operations Working Group before starting.
-That contact is a **gate on issue 03**, and the full analysis — including the
-fallbacks if the answer is no — is in
-[`policy-compliance.md`](policy-compliance.md).
-
-The design proceeds on the assumption that a small, well-identified, read-only
-use will be acceptable once described to the OWG. That assumption is not yet
-confirmed by them.
+**Policy position.** The API Usage Policy says the editing API is "not for
+read-only purposes or projects". The project owner has decided to proceed anyway
+at this volume, with a 10-second request floor and an email to the OWG accepting
+that this is an accepted risk rather than a sanctioned use. See
+[`policy-compliance.md`](policy-compliance.md) §3. Do not describe it as
+compliant anywhere.
 
 | situation | call | measured |
 | --- | --- | --- |
@@ -358,13 +362,85 @@ confirmed by them.
 | a way | `GET /way/{id}/full` | 1.9 KB |
 | a relation | `GET /relation/{id}/full` | 112 KB – 2 MB |
 
-Constraints, from OSM's policy: descriptive `User-Agent` including version and a
-contact URL (missing → HTTP 406), a `Referer` identifying the project, **max 2
-concurrent connections**, batches of 500 (measured ceiling ~725; 1000 → HTTP
-414), backoff honouring `Retry-After`, and no writes of any kind. The compliance
-checklist is [`policy-compliance.md`](policy-compliance.md) §7.
+#### Why resolution must not run inside the write transaction
 
-At ~2–7 calls/day this is nowhere near "heavy use".
+A hard minimum of **10 seconds between request starts** changes the structure.
+If resolution happened inline:
+
+- a transaction would stay open for 10-30 seconds, holding a snapshot and
+  blocking autovacuum;
+- the cursor would stall behind a third party's latency;
+- a diff needing three lookups would occupy the writer for half a minute while
+  more diffs arrive.
+
+So resolution is moved out of the transaction entirely:
+
+```
+ingest (per diff)                      resolver (own loop)
+  parse, TEST                            claim next queued root
+  roots needing work -> queue            wait for a 10 s slot
+  roots already complete -> write        fetch, verify closure
+  advance cursor                         write root + collect, one transaction
+```
+
+The cursor may advance past a diff whose roots are still queued, because the
+**queue row is the durable record** of outstanding work. That is equivalent to a
+cursor for the no-data-loss guarantee: a crash loses nothing that is not on disk.
+
+#### Queue
+
+```sql
+CREATE TABLE enrichment_queue (
+  key        text PRIMARY KEY,          -- 'way:123'
+  version    int  NOT NULL,             -- version of the object to resolve
+  first_seen bigint NOT NULL,           -- sequence that introduced it
+  attempts   int  NOT NULL DEFAULT 0,
+  next_try_at timestamptz NOT NULL DEFAULT now(),
+  last_error text
+);
+```
+
+- One row per root, keyed by object. A later edit of the same root replaces the
+  row and bumps `version`.
+- **Staleness check on claim:** if the queued `version` is older than the
+  database's current version for that object, the queued work is obsolete —
+  discard it. Without this, a root edited twice in a minute could be written at
+  an old version after a newer one landed.
+- `next_try_at` implements backoff without blocking the limiter.
+
+#### The limiter
+
+A single shared `SpacedLimiter`, process-global, consulted before every request:
+
+```python
+def acquire(self) -> None:
+    with self._lock:
+        now = self._clock()
+        wait = max(0.0, self._next_at - now)
+        self._next_at = max(now, self._next_at) + self.interval   # reserve
+    if wait:
+        self._sleep(wait)
+```
+
+Two properties, both tested (`measurements.md` §14):
+
+- **no two starts closer than the interval**, under contention;
+- **no credit banking** — idle time does not accumulate a burst.
+
+The second is the one naive token buckets get wrong, and a burst after idleness
+is the worst possible behaviour for a shared service.
+
+Reserving the slot *inside* the lock, before sleeping, is what makes it correct:
+sleeping outside the lock without reserving lets several callers wake at once.
+
+#### Constraints carried from the policy
+
+Descriptive `User-Agent` with version and contact URL (missing → HTTP 406), a
+`Referer` identifying the project, at most 2 concurrent connections (redundant
+at 10 s spacing, kept as a guard), batches of 500 (measured URI ceiling ~725;
+1000 → HTTP 414), backoff honouring `Retry-After`, no writes of any kind.
+
+At ~2-7 requests/day this is negligible load.
 
 ### WRITE — one transaction
 

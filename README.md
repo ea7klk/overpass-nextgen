@@ -89,7 +89,8 @@ See [`docs/design.md`](docs/design.md) §5.
 | [`docs/design.md`](docs/design.md) | architecture, correctness argument, failure modes |
 | [`docs/measurements.md`](docs/measurements.md) | every empirical number, with how it was obtained |
 | [`docs/operations.md`](docs/operations.md) | bootstrap, routine operation, runbook |
-| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, and the one requirement that gates issue 03 |
+| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, the accepted-risk decision, and the 10-second rule |
+| [`docs/owg-email.md`](docs/owg-email.md) | draft email to the OSMF Operations Working Group, with expected volume |
 | [`docs/issues/`](docs/issues/) | work breakdown |
 
 ## Bootstrap premise
@@ -111,11 +112,19 @@ expected and is measured in `docs/operations.md`.
 
 ## Policy
 
-Using the OSM editing API for read-only enrichment is **not explicitly sanctioned**
-by OSM's usage policy, which says the API is "not for read-only purposes or
-projects". Volume is tiny (~2-7 requests/day) but the policy asks to discuss
-requirements with the OSMF Operations Working Group before starting. That contact
-is a gate on the resolver, not a post-deployment nicety. Details and fallbacks:
+Using the OSM editing API for read-only enrichment is **not sanctioned** by OSM's
+usage policy, which says the API is "not for read-only purposes or projects".
+
+The project proceeds anyway at ~2-7 requests/day, an explicitly accepted risk,
+mitigated by a hard **10-second minimum between requests** (globally, with no
+credit banking), an identifying `User-Agent` and `Referer`, and backoff that
+honours `Retry-After`.
+
+The policy asks that requirements be discussed with the OSMF Operations Working
+Group before starting. **That email is still required** — a draft with the
+expected volume is in
+[`docs/owg-email.md`](docs/owg-email.md), tracked as GitHub issue #9. Deciding to
+proceed does not substitute for sending it. Analysis and fallbacks:
 [`docs/policy-compliance.md`](docs/policy-compliance.md).
 
 ## Not in scope

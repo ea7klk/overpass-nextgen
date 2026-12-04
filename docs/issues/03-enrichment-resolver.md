@@ -1,36 +1,37 @@
 # 03 — Enrichment resolver (OSM API)
 
 - Status: proposed
-- Blocked by: 01, **and by an OWG policy answer** (see "Policy gate" below)
+- Blocked by: 01 (the OWG email is **required before first production run**, but
+  no longer gates implementation — see "Policy" below)
 - Blocks: 04
 - Risk: **high** — the only network dependency, and the policy does not sanction
   read-only use of this API
-- Size: medium
+- Size: medium-large (queue + limiter + client)
 
-## Policy gate — read this before designing anything
+## Policy
 
-[`docs/policy-compliance.md`](../policy-compliance.md) §3 records a conflict that
-must be resolved before this issue is implemented:
+[`docs/policy-compliance.md`](../policy-compliance.md) §3 records the finding:
+OSM's API Usage Policy says the editing API is "not for read-only purposes or
+projects", and this resolver is read-only.
 
-> "The editing API is provided in order to edit the map data, **not** for
-> read-only purposes or projects." — OSM API Usage Policy
+**Decision: proceed anyway, at this volume, with mitigations.** The owner has
+accepted the risk. That is a deliberate choice, not a finding that the use is
+sanctioned — do not describe it as compliant anywhere.
 
-This resolver is purely read-only. Our volume (~2-7 requests/day, 2 connections)
-cannot affect service levels, but the sentence is categorical and does not carve
-out small users. The same policy gives the remedy:
+What makes it defensible:
 
-> "please discuss your requirement with system administrators … prior to
-> starting."
+- **10-second minimum between request starts**, enforced globally;
+- ~2-7 requests/day, which cannot affect service levels;
+- identifying `User-Agent` with a contact address, plus a `Referer`;
+- backoff honouring `Retry-After`; no tight loops;
+- the bulk of the data comes from `planet.osm`, not from the API.
 
-**Blocking action: contact the OSMF Operations Working Group**, describe the use
-case factually (read-only, ~2-7 req/day, 2 connections, bulk data comes from
-planet.osm, non-commercial, two small public map tools), and record the response
-**in this issue**. Do not begin implementation until that answer exists.
-
-If the answer is no, the fallbacks are in
-[`policy-compliance.md`](../policy-compliance.md) §4. Do not silently proceed and
-do not substitute public Overpass — it is measured unreliable and would trade a
-policy problem for an availability problem.
+**Still required: send the OWG email.** A draft with the expected volume is in
+[`docs/owg-email.md`](../owg-email.md). It is tracked in GitHub issue #9 and must
+be sent before the first production run — the policy asks that requirements be
+discussed first, and deciding to proceed does not satisfy that. If the answer is
+negative, reverse the decision and use a fallback from
+[`policy-compliance.md`](../policy-compliance.md) §4.
 
 ## Why
 
@@ -38,19 +39,68 @@ When a root references an object the database does not have, something must
 supply it. External Overpass is excluded (measurements §6 — 502 at capacity, and
 its own operators direct automated users elsewhere). The planet PBF cannot be
 scanned per lookup (§4). That leaves the OSM API, which does this job — subject
-to the policy gate above.
+to the policy position above.
 
 Measured: `/full` resolves a complete closure server-side; batches take ~725 ids;
 latency is a stable 110 ms.
 
 ## What to build
 
-`resolve.py`:
+Three pieces: a limiter, a queue, and the client. The limiter and queue are not
+optional refinements — they exist because a 10-second request floor cannot be
+honoured from inside a write transaction.
+
+### SpacedLimiter — 10 seconds minimum
+
+```python
+class SpacedLimiter:
+    def __init__(self, interval: float = 10.0): ...
+    def acquire(self) -> None:
+        with self._lock:
+            now = self._clock()
+            wait = max(0.0, self._next_at - now)
+            self._next_at = max(now, self._next_at) + self.interval   # reserve
+        if wait:
+            self._sleep(wait)
+```
+
+Two properties, both tested (measurements §14):
+
+- no two request **starts** closer than the interval, under contention;
+- **no credit banking**: idle time does not accumulate a burst.
+
+Reserve the slot inside the lock before sleeping. Sleeping outside the lock
+without reserving lets several callers wake together and fire simultaneously.
+
+The limiter is **process-global**. Two workers each spacing 10 s would give a
+5 s effective interval, which is not the decision.
+
+### Enrichment queue
+
+```sql
+CREATE TABLE enrichment_queue (
+  key text PRIMARY KEY, version int NOT NULL, first_seen bigint NOT NULL,
+  attempts int NOT NULL DEFAULT 0,
+  next_try_at timestamptz NOT NULL DEFAULT now(), last_error text
+);
+```
+
+- `enqueue(key, version)` on demand; a later edit replaces the row and bumps
+  `version`.
+- `claim()` returns the next due row.
+- **Staleness check:** if the queued `version` is older than the object's current
+  version in the database, discard the work. Without this, a root edited twice in
+  a minute could be written at an old version after a newer one landed.
+
+### Client
 
 ```python
 def resolve(config, refs: list[str]) -> list[bytes]:
     """Return serialised OSM XML for each ref, raising if any cannot be resolved."""
 ```
+
+Every call passes through `SpacedLimiter.acquire()` first. The limiter wraps the
+transport, not the individual call sites, so there is no path that bypasses it.
 
 ### Strategy
 
@@ -66,8 +116,10 @@ batch the node ids unless there are more than ~500.
 
 ### Requirements that are not optional
 
-Each of these comes from the API Usage Policy; the quoted text is in
-[`policy-compliance.md`](../policy-compliance.md) §2.
+The first is a project decision; the rest come from the API Usage Policy and the
+quoted text is in [`policy-compliance.md`](../policy-compliance.md) §2.
+
+- **At least 10 seconds between request starts**, globally, via SpacedLimiter.
 
 - **`User-Agent` identifying application and version**, plus a contact URL.
   Requests without one are rejected with HTTP 406 — observed. Faking another
@@ -77,8 +129,9 @@ Each of these comes from the API Usage Policy; the quoted text is in
 - **`Referer`, "if known"**. A server-side worker has no browsing context, so
   send the project URL. Add a comment explaining why, so a later reader does not
   delete it as unused.
-- **Maximum 2 concurrent connections.** Enforce with a semaphore in the client
-  and assert it in a test — the policy says "maximum of 2 download threads".
+- **Maximum 2 concurrent connections.** Enforce with a semaphore and assert it in
+  a test. Redundant at 10 s spacing (only one request is ever in flight), kept as
+  a guard so a future interval change cannot silently exceed the allowance.
 - Batch at **500 ids** (measured URI ceiling ~725; 1000 → HTTP 414).
 - Exponential backoff on 429/5xx, honouring `Retry-After`. Never tight-loop:
   a retry storm is how a small client becomes a load problem.
@@ -138,6 +191,8 @@ curl -s -H "User-Agent: overpass-nextgen/1.0" \
 
 - Deciding whether to apply the result (04).
 - Propagation of changed dependencies (05).
+- Sending the OWG email — that is GitHub issue #9, an operator action with a
+  drafted message in [`docs/owg-email.md`](../docs/owg-email.md).
 - Reading the OSMF Terms of Use in depth. Done once, summarised in
   [`policy-compliance.md`](../policy-compliance.md).
 

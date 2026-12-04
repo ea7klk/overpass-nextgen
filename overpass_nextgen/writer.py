@@ -72,8 +72,13 @@ def missing_refs(conn: psycopg.Connection, refs: Iterable[str]) -> list[str]:
 # --- upserts --------------------------------------------------------------
 
 def _upsert_node(conn: psycopg.Connection, obj: DiffObject, prefix: str) -> None:
-    lat = float(_attr(obj.element, "lat"))
-    lon = float(_attr(obj.element, "lon"))
+    # Coordinates travel on the object so a streaming caller (bootstrap) does
+    # not have to keep or re-parse the element bytes.
+    if obj.lat is not None and obj.lon is not None:
+        lat, lon = obj.lat, obj.lon
+    else:
+        lat = float(_attr(obj.element, "lat"))
+        lon = float(_attr(obj.element, "lon"))
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO osm_node (id, version, lat, lon, tags, retained)

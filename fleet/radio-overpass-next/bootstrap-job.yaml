@@ -1,0 +1,43 @@
+# One-shot bootstrap. Deliberately NOT in kustomization.yaml: it must never be
+# created by a routine `kubectl apply -k`. Apply it by name, once.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: overpass-next-bootstrap
+  namespace: radio-overpass-next
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: spainip-k3s}
+      initContainers:
+      - name: wait-for-postgis
+        image: postgis/postgis:16-3.4
+        command: ["sh","-c","until pg_isready -h overpass-next-postgis -U nextgen -d nextgen; do sleep 2; done"]
+      containers:
+      - name: bootstrap
+        image: ghcr.io/ea7klk/overpass-nextgen-worker:0.1.0
+        imagePullPolicy: IfNotPresent
+        command:
+        - python
+        - -m
+        - overpass_nextgen.bootstrap
+        - --database-url
+        - $(DATABASE_URL)
+        - --pbf
+        - /bootstrap/source.osm.pbf
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
+        volumeMounts:
+        - {name: source, mountPath: /bootstrap, readOnly: true}
+        resources:
+          requests: {cpu: 500m, memory: 2Gi}
+          limits: {memory: 6Gi}
+      volumes:
+      - name: source
+        persistentVolumeClaim: {claimName: overpass-next-state}

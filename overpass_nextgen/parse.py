@@ -31,6 +31,8 @@ class DiffObject:
     tags: dict[str, str]
     refs: list[str]
     element: bytes
+    lat: float | None = None
+    lon: float | None = None
 
     @property
     def key(self) -> str:
@@ -84,6 +86,8 @@ def parse_diff(path: Path | str) -> list[DiffObject]:
                     raise DiffParseError(
                         f"{path}: element with unusable id/version"
                     ) from exc
+                lat = element.get("lat")
+                lon = element.get("lon")
                 objects.append(
                     DiffObject(
                         kind=element.tag,
@@ -93,6 +97,8 @@ def parse_diff(path: Path | str) -> list[DiffObject]:
                         tags=_tags(element),
                         refs=_refs(element),
                         element=ET.tostring(element, encoding="utf-8"),
+                        lat=float(lat) if lat is not None else None,
+                        lon=float(lon) if lon is not None else None,
                     )
                 )
                 element.clear()

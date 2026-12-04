@@ -56,17 +56,64 @@ def extract(pbf: Path, prefix: str, destination: Path) -> None:
     )
 
 
-def load_xml(conn: psycopg.Connection, xml_path: Path, prefix: str) -> dict[str, int]:
-    """Load a filtered OSM XML file into an empty schema."""
+def load_xml(conn: psycopg.Connection, xml_path: Path, prefix: str,
+             batch_size: int = 2000) -> dict[str, int]:
+    """Stream a filtered OSM XML file into an empty schema.
+
+    ``osmium cat`` emits objects sorted by type (nodes, then ways, then
+    relations), so a single ordered pass satisfies the dependency ordering
+    without buffering the file. Materialising all 5.4M objects instead costs
+    several GiB and gets the container OOM-killed -- measured, not theorised.
+    """
+    from lxml import etree as ET
+
+    from .parse import DiffObject, _refs, _tags
     from .writer import upsert
-    objects = [o for o in parse_diff(xml_path) if o.action != "delete"]
+
     counts = {"node": 0, "way": 0, "relation": 0}
-    for obj in sorted(objects, key=lambda o: ({"node": 0, "way": 1, "relation": 2}[o.kind],
-                                              o.object_id)):
-        upsert(conn, obj, prefix)
-        counts[obj.kind] += 1
+    pending: list[DiffObject] = []
+
+    def flush() -> None:
+        for item in pending:
+            upsert(conn, item, prefix)
+        pending.clear()
+        conn.commit()
+
+    with xml_path.open("rb") as handle:
+        for _, element in ET.iterparse(
+            handle, events=("end",), tag=("node", "way", "relation"),
+            huge_tree=True, resolve_entities=False, load_dtd=False, no_network=True,
+        ):
+            parent_action = element.getparent()
+            if parent_action is not None and parent_action.tag == "delete":
+                element.clear()
+                continue          # a deleted object carries no coordinates
+            pending.append(
+                DiffObject(
+                    kind=element.tag,
+                    object_id=int(element.get("id")),
+                    version=int(element.get("version") or 0),
+                    action="modify",
+                    tags=_tags(element),
+                    refs=_refs(element),
+                    element=b"",          # not needed; keeps peak RSS flat
+                    lat=float(element.get("lat")) if element.get("lat") else None,
+                    lon=float(element.get("lon")) if element.get("lon") else None,
+                )
+            )
+            counts[element.tag] += 1
+            element.clear()
+            parent = element.getparent()
+            while parent is not None and element.getprevious() is not None:
+                del parent[0]
+            if len(pending) >= batch_size:
+                flush()
+
+    if pending:
+        flush()
     rebuild_geometry(conn)
     rebuild_relation_geometry(conn)
+    conn.commit()
     return counts
 
 
@@ -82,6 +129,7 @@ def bootstrap(database_url: str, pbf: Path, prefix: str) -> dict:
         )
         conn = connect(database_url)
         try:
+            apply_schema(conn)
             with conn.cursor() as cur:
                 cur.execute("SELECT count(*) FROM osm_node")
                 if cur.fetchone()[0]:

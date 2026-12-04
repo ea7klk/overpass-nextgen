@@ -32,6 +32,17 @@ Recorded here so they are not relitigated during implementation:
 | planet PBF after bootstrap | kept — it is the only independent recovery source |
 | permanently unresolvable root | held indefinitely, surfaced in status, never written incomplete |
 | old rebuild CronJob | removed after two weeks of clean running |
+| OSM API use for read-only enrichment | **not yet sanctioned.** OWG must be contacted before #03 is implemented. See `../policy-compliance.md` §3 |
+
+## External gates
+
+Issue **#03 is blocked on an answer from the OSMF Operations Working Group.**
+OSM's API Usage Policy says the editing API is "not for read-only purposes or
+projects", and asks that requirements be discussed with the OWG before starting.
+That is a real gate, not a formality — the fallbacks if the answer is no are in
+`../policy-compliance.md` §4, and they all cost more than the email.
+
+Nothing else is externally gated.
 
 ## Definition of done
 

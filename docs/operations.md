@@ -121,6 +121,10 @@ concurrent connections.
 Do **not** point the resolver at a public Overpass instance. Measured: 502 at
 capacity, repeatedly, and its own operators direct automated users elsewhere.
 
+If the failures are `429`, check the volume log first. OSM publishes no numeric
+rate limit, so a 429 means you are affecting someone else's service level —
+back off, do not add connections. See `policy-compliance.md` §2.
+
 ### Disk pressure
 
 Steady state is ~1.2 GB plus the 94 GB PBF. Growth means something is wrong:
@@ -148,5 +152,7 @@ Manual only, never scheduled.
 | write a retained object with unresolved refs | geometry that is wrong and undetectable |
 | drop the `way_geom_complete` CHECK to make a write pass | removes the only structural guarantee |
 | point the resolver at public Overpass | unreliable, and its operators ask automation not to |
+| begin production enrichment before the OWG has answered | read-only use of the editing API is not sanctioned by policy; see `policy-compliance.md` |
+| strip the `User-Agent` or `Referer` from resolver requests | both are explicit policy requirements |
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
 | delete the planet PBF before the soak completes | removes the only independent recovery source |

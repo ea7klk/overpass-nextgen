@@ -337,8 +337,20 @@ the earlier design.
 ### RESOLVE — OSM API
 
 External Overpass is excluded: measured HTTP 502 "at capacity" repeatedly, and
-its own error page directs automated users elsewhere. The OSM API is the service
-that exists for this.
+its own error page directs automated users elsewhere.
+
+**Policy caveat, unresolved.** The OSM API Usage Policy states that the editing
+API is "provided in order to edit the map data, **not** for read-only purposes or
+projects". This resolver is read-only. At ~2-7 requests/day it cannot affect
+service levels, but the sentence is categorical and the policy's own remedy is to
+discuss the requirement with the OSMF Operations Working Group before starting.
+That contact is a **gate on issue 03**, and the full analysis — including the
+fallbacks if the answer is no — is in
+[`policy-compliance.md`](policy-compliance.md).
+
+The design proceeds on the assumption that a small, well-identified, read-only
+use will be acceptable once described to the OWG. That assumption is not yet
+confirmed by them.
 
 | situation | call | measured |
 | --- | --- | --- |
@@ -346,9 +358,11 @@ that exists for this.
 | a way | `GET /way/{id}/full` | 1.9 KB |
 | a relation | `GET /relation/{id}/full` | 112 KB – 2 MB |
 
-Constraints, from OSM's policy: descriptive `User-Agent` (missing → HTTP 406),
-**max 2 concurrent connections**, batches of 500 (measured ceiling ~725; 1000 →
-HTTP 414).
+Constraints, from OSM's policy: descriptive `User-Agent` including version and a
+contact URL (missing → HTTP 406), a `Referer` identifying the project, **max 2
+concurrent connections**, batches of 500 (measured ceiling ~725; 1000 → HTTP
+414), backoff honouring `Retry-After`, and no writes of any kind. The compliance
+checklist is [`policy-compliance.md`](policy-compliance.md) §7.
 
 At ~2–7 calls/day this is nowhere near "heavy use".
 

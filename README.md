@@ -83,6 +83,7 @@ See [`docs/design.md`](docs/design.md) §5.
 | [`docs/design.md`](docs/design.md) | architecture, correctness argument, failure modes |
 | [`docs/measurements.md`](docs/measurements.md) | every empirical number, with how it was obtained |
 | [`docs/operations.md`](docs/operations.md) | bootstrap, routine operation, runbook |
+| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, and the one requirement that gates issue 03 |
 | [`docs/issues/`](docs/issues/) | work breakdown |
 
 ## Bootstrap premise
@@ -101,6 +102,15 @@ generator   pyosmium-up-to-date/4.3.1
 Upstream at the time of writing was sequence 7400591, so bootstrap means
 replaying **1,228 minute diffs** (~20 h) on top of the snapshot. That is
 expected and is measured in `docs/operations.md`.
+
+## Policy
+
+Using the OSM editing API for read-only enrichment is **not explicitly sanctioned**
+by OSM's usage policy, which says the API is "not for read-only purposes or
+projects". Volume is tiny (~2-7 requests/day) but the policy asks to discuss
+requirements with the OSMF Operations Working Group before starting. That contact
+is a gate on the resolver, not a post-deployment nicety. Details and fallbacks:
+[`docs/policy-compliance.md`](docs/policy-compliance.md).
 
 ## Not in scope
 

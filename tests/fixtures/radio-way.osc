@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<osmChange version="0.6" generator="osmdbt-create-diff/0.9">
+  <modify>
+    <way id="100" version="7" timestamp="2026-12-02T14:30:34Z">
+      <nd ref="1"/>
+      <nd ref="2"/>
+      <nd ref="3"/>
+      <tag k="communication:amateur_radio:pota" v="DE-0133"/>
+      <tag k="name" v="Test Park"/>
+    </way>
+    <way id="200" version="3" timestamp="2026-12-02T14:30:34Z">
+      <nd ref="4"/>
+      <nd ref="5"/>
+      <tag k="highway" v="service"/>
+    </way>
+  </modify>
+  <create>
+    <node id="9" version="1" timestamp="2026-12-02T14:30:34Z" lat="50.1" lon="7.1">
+      <tag k="communication:amateur_radio:repeater" v="yes"/>
+      <tag k="communication:amateur_radio:callsign" v="EA7KLK"/>
+    </node>
+  </create>
+  <delete>
+    <node id="10" version="4" timestamp="2026-12-02T14:30:34Z"/>
+  </delete>
+</osmChange>

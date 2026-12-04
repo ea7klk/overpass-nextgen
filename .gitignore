@@ -6,4 +6,5 @@ __pycache__/
 *.osm
 *.osc
 *.osc.gz
+!tests/fixtures/*.osc
 state/

@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<osmChange version="0.6" generator="osmdbt-create-diff/0.9">
+  <modify>
+    <way id="300" version="5" timestamp="2026-12-02T15:00:00Z">
+      <nd ref="1"/>
+      <nd ref="2"/>
+      <tag k="leisure" v="park"/>
+    </way>
+  </modify>
+</osmChange>

@@ -505,16 +505,41 @@ threads.
 A single-user request is 28 ms; ten concurrent users each wait ~250 ms, which is
 ten times the work, not ten times the parallelism.
 
-### What would fix it
+### What fixed it
 
-Two changes, both small:
+Both changes were applied in 0.2.1 and measured; see §15a below.
 
-1. `run_in_threadpool` around the connection and the query, so a blocking call
-   occupies a worker thread instead of the event loop.
-2. A connection pool (`psycopg_pool`), removing the 9 ms connect from every
-   request — 24% of the server-side cost.
+### 15a. After: pool + threadpool (0.2.1)
 
-Neither is applied yet: both change how the service behaves under load and
-warrant their own before/after measurement rather than a quiet edit. The ceiling
-with the threadpool is whatever the Postgres server and the 100m CPU request
-allow, which is the next thing to measure.
+Same script, same query, same 20 s per level, deployed. Only the handler
+changed: a shared connection pool, and every database call handed to the
+threadpool instead of running on the event loop.
+
+| users | req/s | failed | p50 | p90 | p95 | p99 |
+|---|---|---|---|---|---|---|
+| 10 | **673.0** | 0% | **14 ms** | 19 ms | 21 ms | 26 ms |
+| 50 | **649.7** | 0% | **74 ms** | 97 ms | 107 ms | 137 ms |
+| 100 | **643.4** | 0% | **150 ms** | 183 ms | 197 ms | 238 ms |
+
+Before → after, same load:
+
+| users | req/s | p50 | p99 |
+|---|---|---|---|
+| 10 | 35.8 → 673.0 (**19x**) | 253 ms → 14 ms (**18x**) | 530 ms → 26 ms (**20x**) |
+| 50 | 36.1 → 649.7 (**18x**) | 840 ms → 74 ms (**11x**) | 21.0 s → 137 ms (**153x**) |
+| 100 | 35.8 → 643.4 (**18x**) | 1.5 s → 150 ms (**10x**) | 22.4 s → 238 ms (**94x**) |
+
+Two things are worth reading carefully:
+
+- **Throughput now reflects load.** Before it was pinned at 36 req/s regardless
+  of demand; now it tracks the offered load up to where the database or the
+  100m CPU request becomes the limit. The p50 growing 14 → 74 → 150 ms with
+  concurrency is ordinary queueing, not serialisation: 100 users at 643 req/s
+  is 6.4 requests per user per second being served.
+- **The tail collapsed.** p99 was 22 seconds at 100 users, which is where a
+  client gives up. It is now 238 ms, and the whole distribution is inside a
+  quarter of a second.
+
+The 100m CPU request is now the likely constraint rather than the query path;
+that has not been measured and would be the next experiment if higher
+throughput is wanted.

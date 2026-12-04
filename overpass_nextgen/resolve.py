@@ -173,42 +173,6 @@ def resolve_refs(client: ApiClient, refs: Iterable[str]) -> list[DiffObject]:
     return resolved
 
 
-def closure(client: ApiClient, kind: str, object_id: int,
-            max_depth: int = 4) -> list[DiffObject]:
-    """/full, expanded until every contained object is itself complete.
-
-    ``/relation/N/full`` returns the member relations but not their member ways,
-    and returns ways without their nodes. Writing that payload registers a
-    sub-relation with its true member_count while storing only the members that
-    arrived -- the relation then looks short of itself forever, and its geometry
-    cannot be measured.
-
-    So the refs of everything fetched are followed in follow-up calls until
-    nothing new appears. Each round is one call per kind, not one per object,
-    and nothing already fetched is requested twice.
-    """
-    seen: dict[str, DiffObject] = {o.key: o for o in client.full(kind, object_id)}
-
-    for _ in range(max_depth):
-        wanted = sorted({r for o in seen.values() for r in o.refs})
-        fresh = [r for r in wanted if r not in seen]
-        if not fresh:
-            break
-        for obj in resolve_refs(client, fresh):
-            previous = seen.get(obj.key)
-            # Never replace a complete object with an empty one: the writer
-            # deletes member rows on upsert, so the empty version would erase
-            # what the previous one established.
-            if (obj.kind in ("way", "relation") and not obj.refs
-                    and previous is not None and previous.refs):
-                continue
-            if previous is not None and previous.version > obj.version:
-                continue
-            seen[obj.key] = obj
-
-    return list(seen.values())
-
-
 def resolver_for(client: ApiClient):
     """Adapt an ApiClient to the writer's ``Resolver`` signature."""
     def resolve(refs: Sequence[str]) -> list[DiffObject]:

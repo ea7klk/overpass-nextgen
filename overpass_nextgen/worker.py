@@ -24,7 +24,7 @@ from .db import apply_schema, connect, get_state
 from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
 from .limiter import SpacedLimiter
 from .parse import parse_diff
-from .resolve import ApiClient, closure, resolver_for
+from .resolve import ApiClient, resolver_for
 from .usage import record as record_request
 from .writer import apply_diff, hold, rebuild_geometry, rebuild_relation_geometry
 
@@ -84,10 +84,13 @@ def resolve_one(conn: psycopg.Connection, config: Config, key: str, version: int
         LOG.info("discarded stale queue entry %s (v%s < v%s)", key, version, current)
         return True
     try:
-        # closure(), not full(): /full leaves sub-relation members and
-        # way nodes behind, and writing that payload makes a relation
-        # permanently short of itself.
-        objects = closure(client, kind, object_id)
+        # One call, one object and its immediate members. Anything still
+        # missing is queued by the writer and fetched in its own call, so the
+        # cascade costs one request per genuinely missing object. Expanding the
+        # whole closure here instead is not viable: a hiking superroute reaches
+        # thousands of ways and tens of thousands of nodes, which at one request
+        # per ten seconds is hours per root.
+        objects = client.full(kind, object_id)
     except Exception as exc:             # transient
         _backoff(conn, key, exc); conn.commit()
         return False

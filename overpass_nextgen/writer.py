@@ -300,6 +300,11 @@ def apply_diff(
         else:
             deps.append(obj)
 
+    # Capture what could be orphaned *before* anything is mutated: the previous
+    # members of every object this diff touches. Afterwards the edge rows are
+    # gone and the question is unanswerable.
+    candidates = _orphan_candidates(conn, deleted, demoted, deps, candidate_roots)
+
     try:
         for obj in deleted:
             delete_object(conn, obj.kind, obj.object_id)
@@ -328,8 +333,8 @@ def apply_diff(
         # every node. It can only find anything if a delete, a demotion, or a
         # way/relation reference change made some object unreachable, so for the
         # vast majority of diffs it is skipped entirely.
-        if _may_orphan(deleted, demoted, deps):
-            result.collected = collect_mod.collect(conn)
+        if candidates is not None:
+            result.collected = collect_mod.collect_candidates(conn, **candidates)
         set_state(conn, sequence, timestamp)
         conn.commit()
     except Exception:
@@ -340,11 +345,47 @@ def apply_diff(
 
 # --- helpers --------------------------------------------------------------
 
-def _may_orphan(deleted, demoted, written) -> bool:
-    """Could anything have become unreachable as a result of this diff?"""
-    if deleted or demoted:
-        return True
-    return any(o.kind in ("way", "relation") for o in written)
+def _orphan_candidates(conn, deleted, demoted, written, roots) -> dict | None:
+    """Objects that could lose their last referrer, or None if nothing can.
+
+    Collected before mutation, because deleting an object cascades its edges
+    away and the members then cannot be recovered.
+    """
+    if not (deleted or demoted or written):
+        return None
+    node_ids: set[int] = set()
+    way_ids: set[int] = set()
+    rel_ids: set[int] = set()
+
+    for obj in list(deleted) + list(written):
+        if obj.kind == "way":
+            way_ids.add(obj.object_id)
+        elif obj.kind == "relation":
+            rel_ids.add(obj.object_id)
+        elif obj.kind == "node":
+            node_ids.add(obj.object_id)
+    for obj in demoted:
+        {"node": node_ids, "way": way_ids, "relation": rel_ids}[obj.kind].add(obj.object_id)
+
+    # Previous members of the ways and relations being touched.
+    if way_ids:
+        with conn.cursor() as cur:
+            cur.execute("SELECT DISTINCT node_id FROM way_node WHERE way_id = ANY(%s)",
+                        (sorted(way_ids),))
+            node_ids.update(r[0] for r in cur.fetchall())
+    if rel_ids:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT type, ref FROM relation_member WHERE rel_id = ANY(%s)",
+                (sorted(rel_ids),),
+            )
+            for kind, ref in cur.fetchall():
+                {"n": node_ids, "w": way_ids, "r": rel_ids}[kind].add(ref)
+
+    if not (node_ids or way_ids or rel_ids):
+        return None
+    return {"node_ids": sorted(node_ids), "way_ids": sorted(way_ids),
+            "rel_ids": sorted(rel_ids)}
 
 
 def _touched(conn: psycopg.Connection, written: Sequence[DiffObject]) -> tuple[list[int], list[int]]:

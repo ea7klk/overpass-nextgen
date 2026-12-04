@@ -11,6 +11,8 @@ dependency order can orphan something above it.
 
 from __future__ import annotations
 
+from typing import Iterable
+
 import psycopg
 
 MAX_RELATION_ROUNDS = 32
@@ -107,3 +109,121 @@ def sweep(conn: psycopg.Connection) -> dict[str, int]:
         )
         out["retained_ways_without_geometry"] = int(cur.fetchone()[0])
     return out
+
+
+# --- incremental collection ----------------------------------------------
+#
+# The full scan above costs ~4.5 s on the real dataset because it checks every
+# row. It is the right tool for the daily audit and the wrong tool for a diff.
+#
+# For a diff, only objects that could have lost their *last* referrer need
+# checking: the previous members of whatever was deleted or whose references
+# changed. That set is bounded by the diff, not by the database.
+#
+# The cascade still has to run in dependency order, and deleting a relation can
+# orphan its member ways, whose deletion can orphan their nodes -- so candidates
+# are expanded as the pass proceeds.
+
+
+def collect_candidates(
+    conn: psycopg.Connection,
+    *,
+    node_ids: Iterable[int] = (),
+    way_ids: Iterable[int] = (),
+    rel_ids: Iterable[int] = (),
+) -> dict[str, int]:
+    """Collect among the given candidates only. Call inside the write transaction."""
+    nodes = set(node_ids)
+    ways = set(way_ids)
+    rels = set(rel_ids)
+    deleted = {"relations": 0, "ways": 0, "nodes": 0}
+
+    # Relations first, iterating: an orphaned relation orphans its members.
+    frontier = set(rels)
+    while frontier:
+        # Members must be read *before* the delete: relation_member rows cascade
+        # away with their relation, so afterwards there is nothing left to read.
+        doomed_ways = _members_of(conn, frontier, "w")
+        doomed_rels = _members_of(conn, frontier, "r")
+        gone = _delete_relations(conn, frontier)
+        deleted["relations"] += len(gone)
+        if not gone:
+            break
+        ways.update(doomed_ways)
+        frontier = doomed_rels - gone
+
+    if ways:
+        doomed = _delete_ways(conn, ways)      # captures node ids before edges cascade
+        deleted["ways"] += len(doomed)
+        for member_nodes in doomed.values():
+            nodes.update(member_nodes)
+
+    if nodes:
+        deleted["nodes"] += len(_delete_nodes(conn, nodes))
+
+    return deleted
+
+
+def _members_of(conn, rel_ids, kind: str) -> set[int]:
+    if not rel_ids:
+        return set()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT ref FROM relation_member WHERE type = %s AND rel_id = ANY(%s)",
+            (kind, sorted(rel_ids)),
+        )
+        return {row[0] for row in cur.fetchall()}
+
+
+def _delete_relations(conn, candidates) -> set[int]:
+    candidates = list(candidates)
+    if not candidates:
+        return set()
+    with conn.cursor() as cur:
+        cur.execute(
+            """DELETE FROM osm_relation r
+               WHERE r.id = ANY(%s) AND NOT r.retained
+                 AND NOT EXISTS (SELECT 1 FROM relation_member m
+                                 WHERE m.type = 'r' AND m.ref = r.id)
+               RETURNING r.id""",
+            (candidates,),
+        )
+        return {row[0] for row in cur.fetchall()}
+
+
+def _delete_ways(conn, candidates) -> dict[int, set[int]]:
+    """Delete orphaned candidate ways, returning their node ids before the edges go."""
+    candidates = list(candidates)
+    if not candidates:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT w.id, array_agg(wn.node_id)
+               FROM osm_way w JOIN way_node wn ON wn.way_id = w.id
+               WHERE w.id = ANY(%s) AND NOT w.retained
+                 AND NOT EXISTS (SELECT 1 FROM relation_member m
+                                 WHERE m.type = 'w' AND m.ref = w.id)
+               GROUP BY w.id""",
+            (candidates,),
+        )
+        doomed = {row[0]: set(row[1]) for row in cur.fetchall()}
+        if doomed:
+            cur.execute("DELETE FROM osm_way WHERE id = ANY(%s)", (list(doomed),))
+    return doomed
+
+
+def _delete_nodes(conn, candidates) -> set[int]:
+    candidates = list(candidates)
+    if not candidates:
+        return set()
+    with conn.cursor() as cur:
+        cur.execute(
+            """DELETE FROM osm_node n
+               WHERE n.id = ANY(%s) AND NOT n.retained
+                 AND NOT EXISTS (SELECT 1 FROM way_node wn WHERE wn.node_id = n.id)
+                 AND NOT EXISTS (SELECT 1 FROM relation_member m
+                                 WHERE m.type = 'n' AND m.ref = n.id)
+               RETURNING n.id""",
+            (candidates,),
+        )
+        return {row[0] for row in cur.fetchall()}

@@ -92,3 +92,59 @@ def test_sweep_detects_dangling_reference(conn):
         cur.execute("INSERT INTO way_node VALUES (10, 0, 999)")   # no such node
     conn.commit()
     assert sweep(conn)["dangling_node_refs"] == 1
+
+
+# --- incremental collection ------------------------------------------------
+
+def test_incremental_collect_only_touches_candidates(conn):
+    """Collecting must scale with the diff, not with the database.
+
+    The full scan is 4.5 s over 6.4M nodes. Candidates are the objects that
+    could have lost their last referrer: the old members of whatever changed.
+    """
+    from overpass_nextgen.collect import collect_candidates
+
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO osm_node (id, lat, lon) VALUES (1,0,0),(2,0,1),(3,0,2)")
+        cur.execute("INSERT INTO osm_way (id, node_count, retained) VALUES (10,2,true)")
+        cur.execute("INSERT INTO way_node VALUES (10,0,1),(10,1,2)")
+        cur.execute("INSERT INTO osm_way (id, node_count, retained) VALUES (11,1,true)")
+        cur.execute("INSERT INTO way_node VALUES (11,0,3)")
+    conn.commit()
+
+    # way 10 loses node 2: node 2 becomes a candidate and must go
+    with conn.cursor() as cur:
+        cur.execute("UPDATE osm_way SET node_count = 1 WHERE id = 10")
+        cur.execute("DELETE FROM way_node WHERE way_id = 10 AND pos = 1")
+    result = collect_candidates(conn, node_ids=[2], way_ids=[], rel_ids=[])
+    conn.commit()
+    assert result["nodes"] == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM osm_node ORDER BY id")
+        assert [r[0] for r in cur.fetchall()] == [1, 3], "only the candidate was considered"
+
+
+def test_incremental_collect_keeps_shared_candidates(conn):
+    from overpass_nextgen.collect import collect_candidates
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO osm_node (id, lat, lon) VALUES (1,0,0),(2,0,1)")
+        cur.execute("INSERT INTO osm_way (id, node_count, retained) VALUES (10,2,true)")
+        cur.execute("INSERT INTO way_node VALUES (10,0,1),(10,1,2)")
+    conn.commit()
+    # node 1 is a candidate but still referenced by way 10
+    assert collect_candidates(conn, node_ids=[1], way_ids=[], rel_ids=[])["nodes"] == 0
+    conn.commit()
+
+
+def test_incremental_collect_cascades_relation_to_way_to_node(conn):
+    """Deleting a relation orphans its way, which orphans its nodes."""
+    from overpass_nextgen.collect import collect_candidates
+    graph(conn)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM osm_relation WHERE id = 3")
+    result = collect_candidates(conn, node_ids=[], way_ids=[], rel_ids=[3, 4])
+    conn.commit()
+    assert result["relations"] == 1
+    assert result["ways"] == 1
+    assert result["nodes"] == 2
+    assert counts(conn)["osm_node"] == 1, "N5 kept by retained W9"

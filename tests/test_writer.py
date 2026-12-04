@@ -231,28 +231,32 @@ def test_diff_with_no_geometry_impact_skips_the_rebuild(conn, monkeypatch):
     assert calls == [None] or calls == [[]], calls
 
 
-def test_collection_is_skipped_when_nothing_could_be_orphaned(conn, monkeypatch):
-    """The orphan scan is 4.5 s on the real database.
-
-    Running it per diff for the ~99% of diffs that touch nothing is what keeps
-    catch-up at 12 diffs/min. Collection is only needed when a delete, a
-    demotion, or a reference change could have made something unreachable.
-    """
+def test_irrelevant_diff_runs_no_collection_at_all(conn, monkeypatch):
+    """A diff touching nothing we hold must not pay for collection."""
     from overpass_nextgen import writer
 
     apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
           resolve=lambda m: [node(1), node(2)])
     calls = []
-    monkeypatch.setattr(writer.collect_mod, "collect", lambda c: calls.append(1) or {})
+    monkeypatch.setattr(writer.collect_mod, "collect_candidates",
+                        lambda c, **kw: calls.append(kw) or {})
+    apply(conn, [node(9, tags={"amenity": "bench"})], seq=2)
+    assert calls == []
 
-    apply(conn, [node(9, tags={"amenity": "bench"})], seq=2)   # irrelevant
-    assert calls == [], "collection ran for a diff that changed nothing we hold"
 
-    apply(conn, [node(1, 51.0, 8.0)], seq=3)      # a held node moved
-    assert calls == [], "a node move cannot orphan anything by itself"
+def test_collection_is_bounded_by_candidates_not_by_the_database(conn, monkeypatch):
+    """Collection must receive an explicit candidate set, never scan everything."""
+    from overpass_nextgen import writer
 
-    apply(conn, [way(10, [1], {"communication:amateur_radio:pota": "X"})], seq=4)
-    assert calls == [1], "a way whose refs changed must trigger collection"
+    apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
+          resolve=lambda m: [node(1), node(2)])
+    seen = {}
+    monkeypatch.setattr(writer.collect_mod, "collect_candidates",
+                        lambda c, **kw: seen.update(kw) or {})
+    apply(conn, [node(1, 51.0, 8.0)], seq=2)      # a held node moved
+    assert seen, "collection should run for a touched dependency"
+    assert seen["node_ids"] == [1]
+    assert set(seen) == {"node_ids", "way_ids", "rel_ids"}
 
 
 def test_deletion_triggers_collection(conn, monkeypatch):
@@ -260,6 +264,8 @@ def test_deletion_triggers_collection(conn, monkeypatch):
     apply(conn, [way(10, [1, 2], {"communication:amateur_radio:pota": "X"})], seq=1,
           resolve=lambda m: [node(1), node(2)])
     calls = []
-    monkeypatch.setattr(writer.collect_mod, "collect", lambda c: calls.append(1) or {})
+    monkeypatch.setattr(writer.collect_mod, "collect_candidates",
+                        lambda c, **kw: calls.append(kw) or {})
     apply(conn, [way(10, [], action="delete", version=2)], seq=2)
-    assert calls == [1]
+    assert len(calls) == 1
+    assert 1 in calls[0]["node_ids"], "a deleted way's nodes become candidates"

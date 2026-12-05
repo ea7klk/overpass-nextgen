@@ -19,7 +19,7 @@ spec:
         command: ["sh","-c","until pg_isready -h overpass-next-postgis -U nextgen -d nextgen; do sleep 2; done"]
       containers:
       - name: bootstrap
-        image: ghcr.io/ea7klk/overpass-nextgen-worker:0.2.3
+        image: ghcr.io/ea7klk/overpass-nextgen-worker:0.2.4
         imagePullPolicy: IfNotPresent
         command:
         - python

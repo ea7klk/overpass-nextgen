@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pota-map
+  labels:
+    app.kubernetes.io/name: pota-map
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: pota-map
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

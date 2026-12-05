@@ -480,3 +480,62 @@ def test_relation_sorted_before_its_members_is_still_written(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT geom IS NOT NULL FROM osm_relation WHERE id=300")
         assert cur.fetchone() == (True,)
+
+
+# --- relation member roles -----------------------------------------------
+#
+# relation_member.role was never populated: _refs() kept type and ref but
+# dropped the role, and the upsert inserted the default ''. The column existed
+# and the read path used it, so nothing failed -- the roles were simply empty.
+#
+# It matters because the consumer is osmtogeojson, which assembles multipolygons
+# from member roles. Without them a park boundary splits into unordered lines:
+# measured on the POTA query, 84 features became 685, and every boundary lost
+# its fill.
+
+def relation_with_roles(i, members, tags=None):
+    """``members`` is [(type, ref, role)] -- the shape a real diff carries."""
+    tag_xml = "".join(f'<tag k="{k}" v="{v}"/>' for k, v in (tags or {}).items())
+    mem = "".join(f'<member type="{t}" ref="{r}" role="{role}"/>' for t, r, role in members)
+    xml = f'<relation id="{i}" version="1">{mem}{tag_xml}</relation>'
+    return DiffObject(kind="relation", object_id=i, version=1, action="modify",
+                      tags=tags or {}, refs=[f"{t}:{r}" for t, r, _ in members],
+                      element=xml.encode())
+
+
+def test_relation_roles_are_stored(conn):
+    apply(conn, [way(10, [1], {"highway": "path",
+                               "communication:amateur_radio:pota": "WAY"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0)])
+    apply(conn, [relation_with_roles(
+        20, [("way", 10, "outer"), ("node", 1, "admin_centre")],
+        {"communication:amateur_radio:pota": "P"})], seq=2)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT pos, type, ref, role FROM relation_member"
+                    " WHERE rel_id = 20 ORDER BY pos")
+        assert cur.fetchall() == [(0, "w", 10, "outer"), (1, "n", 1, "admin_centre")]
+
+
+def test_empty_role_stays_empty(conn):
+    apply(conn, [way(10, [1], {"highway": "path",
+                               "communication:amateur_radio:pota": "WAY"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0)])
+    apply(conn, [relation_with_roles(20, [("way", 10, "")],
+                                     {"communication:amateur_radio:pota": "P"})], seq=2)
+    with conn.cursor() as cur:
+        cur.execute("SELECT role FROM relation_member WHERE rel_id = 20")
+        assert cur.fetchone()[0] == ""
+
+
+def test_role_update_replaces_the_previous_role(conn):
+    apply(conn, [way(10, [1], {"highway": "path",
+                               "communication:amateur_radio:pota": "WAY"})], seq=1,
+          resolve=lambda m: [node(1, 50.0, 7.0)])
+    apply(conn, [relation_with_roles(20, [("way", 10, "outer")],
+                                     {"communication:amateur_radio:pota": "P"})], seq=2)
+    apply(conn, [relation_with_roles(20, [("way", 10, "inner")],
+                                     {"communication:amateur_radio:pota": "P"})], seq=3)
+    with conn.cursor() as cur:
+        cur.execute("SELECT role FROM relation_member WHERE rel_id = 20")
+        assert cur.fetchone()[0] == "inner"

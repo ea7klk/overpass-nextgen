@@ -54,6 +54,26 @@ def _refs(element: ET._Element) -> list[str]:
     return []
 
 
+def relation_members(element: ET._Element) -> list[tuple[str, int, str]]:
+    """(type, ref, role) for a relation element, in order.
+
+    The role is part of a relation member and consumers depend on it:
+    osmtogeojson assembles multipolygons from ``outer``/``inner``, and without
+    roles a boundary becomes a pile of unordered lines. ``refs`` deliberately
+    carries only type and ref, because it is used as an existence key; the role
+    is carried here instead.
+    """
+    out: list[tuple[str, int, str]] = []
+    for member in element:
+        if member.tag != "member":
+            continue
+        kind, ref = member.get("type"), member.get("ref")
+        if kind not in KINDS or not ref:
+            continue
+        out.append((kind, int(ref), member.get("role") or ""))
+    return out
+
+
 def _tags(element: ET._Element) -> dict[str, str]:
     return {
         t.get("k", ""): t.get("v", "")

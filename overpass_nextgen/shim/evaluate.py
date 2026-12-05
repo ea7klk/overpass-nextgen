@@ -254,6 +254,39 @@ def _way_coords(conn, way_ids) -> dict[int, list[tuple[float, float]]]:
         return out
 
 
+def _add_member_geometry(conn, members: list[dict]) -> None:
+    """Inline each member's coordinates, as Overpass does for ``out geom``.
+
+    osmtogeojson reads geometry from the members, not from the relation, so a
+    relation without it is silently dropped from any rendered map -- the object
+    is fetched, parsed, and then discarded, with no error anywhere.
+
+    One query per kind for the whole relation, not one per member: a park
+    boundary can have hundreds of way members.
+    """
+    way_refs = [m["ref"] for m in members if m["type"] == "way"]
+    node_refs = [m["ref"] for m in members if m["type"] == "node"]
+    coords = _way_coords(conn, way_refs)
+
+    points: dict[int, tuple[float, float]] = {}
+    if node_refs:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, lat, lon FROM osm_node WHERE id = ANY(%s)", (node_refs,))
+            points = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+
+    for member in members:
+        if member["type"] == "way":
+            member["geometry"] = [
+                {"lat": round(lat, 7), "lon": round(lon, 7)}
+                for lat, lon in coords.get(member["ref"], [])
+            ]
+        elif member["type"] == "node":
+            point = points.get(member["ref"])
+            if point:
+                member["lat"] = round(point[0], 7)
+                member["lon"] = round(point[1], 7)
+
+
 def _order_key(kind: str):
     return KIND_ORDER.index(kind)
 
@@ -264,9 +297,12 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
     # Structure is the node list / member list. ``out tags`` is ids and tags
     # only -- Overpass returns no geometry at all for it -- while skel, body,
     # meta and center all carry the membership.
-    want_structure = any(m in modes for m in ("body", "skel", "meta", "center"))
+    want_structure = any(m in modes for m in ("body", "skel", "meta", "center", "geom"))
     want_geom = "geom" in modes
     want_center = "center" in modes
+    # Overpass emits bounds for both center and geom; a consumer that draws the
+    # geometry uses them to place the object without walking every point.
+    want_bounds = want_center or want_geom
     ids_only = "ids" in modes
     meta = "meta" in modes
 
@@ -300,9 +336,9 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
                             version=version if meta else None)
                 if want_structure:
                     e.nodes = list(nodes) if nodes and nodes[0] is not None else []
-                if "geom" in modes:
+                if want_geom:
                     e.geometry = coords.get(way_id)
-                if want_center and ("way", way_id) in bounds:
+                if want_bounds and ("way", way_id) in bounds:
                     b = bounds[("way", way_id)]
                     e.center = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
                     e.bounds = b
@@ -322,12 +358,16 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
                             tags={} if not want_tags else dict(tags),
                             version=version if meta else None)
                 if want_structure and members and members[0] is not None:
+                    parsed = []
                     for item in members:
                         mark, ref, role = item.split(":", 2)
-                        e.members.append({
+                        parsed.append({
                             "type": {"n": "node", "w": "way", "r": "relation"}[mark],
                             "ref": int(ref), "role": role})
-                if want_center and ("relation", rel_id) in bounds:
+                    if want_geom:
+                        _add_member_geometry(conn, parsed)
+                    e.members = parsed
+                if want_bounds and ("relation", rel_id) in bounds:
                     b = bounds[("relation", rel_id)]
                     e.center = (b[4], b[5])
                     e.bounds = b[:4]

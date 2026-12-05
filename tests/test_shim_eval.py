@@ -3,6 +3,8 @@
 These run against a real PostGIS database and assert what Overpass would answer,
 not merely that a query parses.
 """
+import json
+
 import pytest
 from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
@@ -169,3 +171,70 @@ def test_history_query_is_refused_by_name(client):
     r = ask(client, '[out:json][date:"2020-01-01T00:00:00Z"];node(3);out;')
     assert r.status_code == 400
     assert "date" in r.text
+
+
+# --- out geom ------------------------------------------------------------
+#
+# potamap asks for `out geom` and runs the result through osmtogeojson, which
+# reads geometry from *members*, not from the relation. A relation emitted
+# without member geometry is silently dropped from the map -- the park does not
+# appear and no error is raised anywhere.
+#
+# Overpass emits, for a way: bounds, geometry and nodes; for a relation: bounds
+# and a members list where way members carry their own geometry and node members
+# carry lat/lon. Verified against the reference instance.
+
+@pytest.fixture()
+def geom_client(conn):
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_node (id, lat, lon, retained, tags) VALUES
+                       (1, 50.0, 7.0, false, '{}'),
+                       (2, 50.1, 7.1, false, '{}'),
+                       (3, 50.05, 7.05, true, '{}')""")
+        cur.execute("""INSERT INTO osm_way (id, retained, node_count, tags) VALUES
+                       (10, true, 2, %s)""", (Jsonb({f"{PREFIX}:pota": "DE-1"}),))
+        cur.execute("INSERT INTO way_node VALUES (10,0,1),(10,1,2)")
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.0,50.0), ST_MakePoint(7.1,50.1)),4326) WHERE id=10")
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags) VALUES
+                       (20, true, 2, %s)""", (Jsonb({f"{PREFIX}:pota": "DE-2"}),))
+        cur.execute("INSERT INTO relation_member VALUES (20,0,'w',10,'outer'),(20,1,'n',3,'label')")
+        cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
+                    " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=20")
+    conn.commit()
+    return TestClient(create_app(DATABASE_URL))
+
+
+def test_out_geom_way_carries_bounds_and_nodes(geom_client):
+    body = ask(geom_client, '[out:json];way(10);out geom;').json()
+    element = body["elements"][0]
+    assert [p["lat"] for p in element["geometry"]] == [50.0, 50.1]
+    assert element["nodes"] == [1, 2]
+    assert element["bounds"]["minlat"] == pytest.approx(50.0)
+    assert element["bounds"]["maxlon"] == pytest.approx(7.1)
+
+
+def test_out_geom_relation_members_carry_geometry(geom_client):
+    """osmtogeojson reads member geometry; without it the relation is dropped."""
+    body = ask(geom_client, '[out:json];relation(20);out geom;').json()
+    element = body["elements"][0]
+    way_member = next(m for m in element["members"] if m["type"] == "way")
+    assert [p["lat"] for p in way_member["geometry"]] == [50.0, 50.1]
+    assert way_member["role"] == "outer"
+
+    node_member = next(m for m in element["members"] if m["type"] == "node")
+    assert node_member["lat"] == pytest.approx(50.05)
+    assert node_member["lon"] == pytest.approx(7.05)
+
+
+def test_out_geom_relation_has_bounds(geom_client):
+    body = ask(geom_client, '[out:json];relation(20);out geom;').json()
+    assert body["elements"][0]["bounds"]["minlat"] == pytest.approx(50.0)
+
+
+def test_out_body_does_not_add_geometry(geom_client):
+    """Only `out geom` inlines coordinates; body stays references only."""
+    body = ask(geom_client, '[out:json];relation(20);out body;').json()
+    element = body["elements"][0]
+    assert "geometry" not in json.dumps(element["members"][0])

@@ -117,10 +117,24 @@ def _upsert_way(conn: psycopg.Connection, obj: DiffObject, prefix: str) -> None:
 
 
 def _upsert_relation(conn: psycopg.Connection, obj: DiffObject, prefix: str) -> None:
-    members = []
-    for ref in obj.refs:
-        kind, _, value = ref.partition(":")
-        members.append((kind[0], int(value)))
+    # Roles come from the element, not from refs: refs is an existence key and
+    # carries no role, which is why every member row was written with ''.
+    from lxml import etree as ET
+
+    from .parse import relation_members
+
+    try:
+        element = ET.fromstring(obj.element) if obj.element else None
+    except ET.XMLSyntaxError:
+        element = None
+    if element is not None:
+        members = [(kind[0], ref, role)
+                   for kind, ref, role in relation_members(element)]
+    else:
+        members = []
+        for ref in obj.refs:
+            kind, _, value = ref.partition(":")
+            members.append((kind[0], int(value), ""))
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO osm_relation (id, version, tags, retained, member_count)
@@ -133,8 +147,9 @@ def _upsert_relation(conn: psycopg.Connection, obj: DiffObject, prefix: str) -> 
         cur.execute("DELETE FROM relation_member WHERE rel_id = %s", (obj.object_id,))
         if members:
             cur.executemany(
-                "INSERT INTO relation_member (rel_id, pos, type, ref) VALUES (%s, %s, %s, %s)",
-                [(obj.object_id, i, t, r) for i, (t, r) in enumerate(members)],
+                "INSERT INTO relation_member (rel_id, pos, type, ref, role)"
+                " VALUES (%s, %s, %s, %s, %s)",
+                [(obj.object_id, i, t, r, role) for i, (t, r, role) in enumerate(members)],
             )
 
 

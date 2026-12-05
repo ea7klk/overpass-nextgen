@@ -15,6 +15,7 @@ from typing import Any
 import psycopg
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from psycopg_pool import ConnectionPool
@@ -91,6 +92,19 @@ def open_pool(database_url: str) -> ConnectionPool:
 
 def create_app(database_url: str) -> FastAPI:
     app = FastAPI(title="overpass-nextgen shim")
+
+    # The map is served from a different hostname than the shim, so every
+    # request it makes is cross-origin. Without this the browser discards the
+    # response: the page renders, the map stays empty, and the failure is
+    # invisible to the server. Matches what Overpass itself sends -- the data is
+    # public and read-only, and no credentials are involved.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+        max_age=600,
+    )
 
     pool = open_pool(database_url)
     app.state.pool = pool

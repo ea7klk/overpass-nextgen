@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#102133">
+    <meta name="description" content="Explore amateur radio stations and resources mapped in OpenStreetMap.">
+    <title>Ham Radio Map</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+    <link rel="stylesheet" href="styles.css">
+    <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script defer src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Ham Radio Map home">
+        <span class="brand-mark" aria-hidden="true">⌁</span>
+        <span><strong>Ham Radio Map</strong><small>OpenStreetMap · EA7KLK</small></span>
+      </a>
+      <div class="topbar-actions">
+        <div id="status" class="status" role="status" aria-live="polite">
+          <span class="status-dot"></span><span id="status-text">Loading map settings…</span>
+        </div>
+        <button id="filters-toggle" class="icon-button" type="button" aria-label="Toggle filters" aria-expanded="true" title="Toggle filters">☷</button>
+        <button id="locate-button" class="icon-button" type="button" aria-label="Go to my location" title="Go to my location">◎</button>
+      </div>
+    </header>
+
+    <main class="map-shell">
+      <div id="map" aria-label="Map of amateur radio resources"></div>
+
+      <aside id="filters" class="panel filters-panel" aria-label="Map filters">
+        <div class="panel-heading">
+          <div><p class="eyebrow">Explore the bands</p><h1>Map filters</h1></div>
+          <button id="close-filters" class="close-button" type="button" aria-label="Close filters">×</button>
+        </div>
+        <p class="panel-intro">Choose the kinds of amateur radio tags to show in this map view.</p>
+        <div class="selection-actions">
+          <span id="subtype-count">0 types</span>
+          <div><button id="select-all" type="button">All</button><span aria-hidden="true">·</span><button id="select-none" type="button">None</button></div>
+        </div>
+        <div id="subtype-list" class="subtype-list" aria-live="polite">
+          <p class="muted">Loading allowed tag types…</p>
+        </div>
+        <div class="panel-note">
+          <span class="note-icon" aria-hidden="true">ⓘ</span>
+          <p>Large views are checked before loading. Zoom in when the selected area or result count is too high.</p>
+        </div>
+        <a class="osm-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>
+      </aside>
+
+      <aside id="details" class="panel details-panel" aria-label="Selected resource details" hidden>
+        <div class="panel-heading">
+          <div><p class="eyebrow">Resource details</p><h2 id="details-title">Select a marker</h2></div>
+          <button id="close-details" class="close-button" type="button" aria-label="Close details">×</button>
+        </div>
+        <div id="details-content"></div>
+      </aside>
+
+      <div id="notice" class="map-notice" role="alert" hidden>
+        <span class="notice-symbol" aria-hidden="true">!</span>
+        <div><strong id="notice-title"></strong><p id="notice-message"></p></div>
+        <button id="notice-close" class="close-button" type="button" aria-label="Dismiss message">×</button>
+      </div>
+
+      <div id="map-legend" class="map-legend"><span class="legend-dot"></span><span id="result-count">No resources loaded</span></div>
+    </main>
+  </body>
+</html>

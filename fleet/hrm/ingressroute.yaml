@@ -1,0 +1,17 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: hrm
+  labels:
+    app.kubernetes.io/name: hrm
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`hrm.ea7klk.es`)
+      services:
+        - name: hrm
+          port: 8080
+  tls:
+    certResolver: acmeresolver

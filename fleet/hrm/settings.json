@@ -1,0 +1,18 @@
+{
+  "overpassUrl": "https://overpass-next.ea7klk.es/api/interpreter",
+  "allowedTagKeys": [
+    "communication:amateur_radio:beacon",
+    "communication:amateur_radio:callsign",
+    "communication:amateur_radio:digipeater",
+    "communication:amateur_radio:EcholinkID",
+    "communication:amateur_radio:link",
+    "communication:amateur_radio:pota",
+    "communication:amateur_radio:repeater",
+    "communication:amateur_radio:sdr",
+    "communication:amateur_radio:sota",
+    "communication:amateur_radio:wca",
+    "communication:amateur_radio:wwff"
+  ],
+  "maxBboxAreaKm2": 50000000,
+  "maxElements": 4000
+}

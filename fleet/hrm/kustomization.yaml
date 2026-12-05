@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: radio-overpass-next
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - ingressroute.yaml
+
+# Built from the source files rather than hand-maintained JSON configmaps: the
+# hash suffix makes a content change roll the deployment instead of leaving
+# running pods serving a stale copy.
+#
+# The web assets are ea7klk/hamradiomap at HEAD with one line changed: app.js
+# falls back to a hard-coded Overpass URL if config.json is not https, and that
+# fallback pointed at the old instance. Dormant while config.json is valid, but
+# if it ever were not, the page would quietly query the wrong server.
+configMapGenerator:
+  - name: hrm-web
+    files:
+      - web/index.html
+      - web/app.js
+      - web/styles.css
+      - web/favicon.svg
+  - name: hrm-settings
+    files:
+      - config.json=settings.json
+  - name: hrm-nginx
+    files:
+      - default.conf=nginx.conf

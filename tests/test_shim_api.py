@@ -173,3 +173,44 @@ def test_healthz(client):
 def test_status_endpoint(client):
     r = client.get("/api/status")
     assert r.status_code == 200 and "7400591" in r.text
+
+
+# --- CORS ----------------------------------------------------------------
+#
+# The map is served from one hostname and queries the shim on another, so every
+# request is cross-origin. Without an Access-Control-Allow-Origin header the
+# browser discards the response: the page renders, the map stays empty, and
+# nothing server-side ever records an error. Overpass sends `*`; so must we.
+
+ORIGIN = "https://hrm.ea7klk.es"
+
+
+def test_cors_header_on_get(client):
+    r = client.get("/api/interpreter",
+                   params={"data": "[out:json];node(1);out;"},
+                   headers={"Origin": ORIGIN})
+    assert r.headers.get("access-control-allow-origin") == "*"
+
+
+def test_cors_header_on_post(client):
+    """The map posts its query, so the POST response needs the header too."""
+    r = client.post("/api/interpreter", data={"data": "[out:json];node(1);out;"},
+                    headers={"Origin": ORIGIN})
+    assert r.headers.get("access-control-allow-origin") == "*"
+
+
+def test_cors_header_on_errors(client):
+    """A 400 without CORS looks, in the browser, exactly like a network failure."""
+    r = client.get("/api/interpreter", params={"data": "not a query"},
+                   headers={"Origin": ORIGIN})
+    assert r.status_code == 400
+    assert r.headers.get("access-control-allow-origin") == "*"
+
+
+def test_cors_preflight_is_answered(client):
+    r = client.options("/api/interpreter",
+                       headers={"Origin": ORIGIN,
+                                "Access-Control-Request-Method": "POST",
+                                "Access-Control-Request-Headers": "content-type"})
+    assert r.status_code in (200, 204)
+    assert "POST" in r.headers.get("access-control-allow-methods", "")

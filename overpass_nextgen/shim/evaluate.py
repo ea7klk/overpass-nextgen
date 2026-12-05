@@ -374,7 +374,20 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
                     e.members = parsed
                 if want_bounds and ("relation", rel_id) in bounds:
                     b = bounds[("relation", rel_id)]
-                    e.bounds = b[:4]
+                    # `out geom` without member geometry is a trap: osmtogeojson
+                    # falls back to drawing the bounding box as a polygon, so a
+                    # superroute -- whose members are relations and therefore
+                    # carry no geometry -- becomes a quadrilateral the size of
+                    # its whole extent. Measured in Germany: ten such shapes,
+                    # up to 7.8 degrees across. Suppressing bounds means the
+                    # object does not render, which is what the old map did and
+                    # is the same absent-over-wrong rule as elsewhere.
+                    drawable = (not want_geom) or any(
+                        m["type"] == "way" and m.get("geometry")
+                        or (m["type"] == "node" and "lat" in m)
+                        for m in e.members)
+                    if drawable or want_center:
+                        e.bounds = b[:4]
                     if want_center:
                         e.center = (b[4], b[5])
                 elements.append(e)

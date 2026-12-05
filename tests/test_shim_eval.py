@@ -256,3 +256,75 @@ def test_out_geom_does_not_emit_center(geom_client):
 def test_out_center_still_emits_center(geom_client):
     body = ask(geom_client, '[out:json];way(10);out center;').json()
     assert body["elements"][0]["center"]["lat"] == pytest.approx(50.05)
+
+
+# --- bounds must not become a shape --------------------------------------
+#
+# osmtogeojson draws a relation's bounding box as a polygon whenever the
+# relation has `bounds` and no member carrying geometry:
+#
+#   var has_full_geometry = rel.members.some(m => m.type == "node" && m.lat ||
+#                                                m.type == "way" && m.geometry && ...);
+#   if (has_full_geometry) fullGeometryRelation(rel);
+#   else if (rel.bounds) boundsGeometry(rel);
+#
+# A superroute has only relation-type members, so it produced a quadrilateral
+# the size of its whole extent -- measured in Germany as ten polygons spanning
+# up to 7.8 degrees. The old Overpass never showed this only because it does not
+# hold superroutes; ours does, because it keeps the dependency closure.
+#
+# Emitting no bounds for such a relation means it does not render at all, which
+# is the same outcome as the old map and follows the rule the rest of this
+# project uses: absent rather than wrong.
+
+def test_superroute_gets_no_bounds_in_out_geom(conn):
+    """A relation whose members are relations has nothing to draw from."""
+    from psycopg.types.json import Jsonb as J
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags) VALUES
+                       (30, true, 1, %s), (31, true, 1, %s), (32, true, 1, %s)""",
+                    (J({f"{PREFIX}:pota": "SUB"}), J({f"{PREFIX}:pota": "SUPER"}),
+                     J({f"{PREFIX}:pota": "WAYKID"})))
+        cur.execute("INSERT INTO relation_member VALUES (30,0,'w',10,''),(32,0,'w',10,'')")
+        cur.execute("INSERT INTO relation_member VALUES (31,0,'r',30,'')")
+        cur.execute("""INSERT INTO osm_node (id, lat, lon, retained) VALUES
+                       (1, 50.0, 7.0, false), (2, 50.1, 7.1, false)""")
+        cur.execute("""INSERT INTO osm_way (id, retained, node_count, tags) VALUES
+                       (10, true, 2, %s)""", (J({"highway": "path"}),))
+        cur.execute("INSERT INTO way_node VALUES (10,0,1),(10,1,2)")
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.0,50.0), ST_MakePoint(7.1,50.1)),4326) WHERE id=10")
+        for rid in (30, 31, 32):
+            cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
+                        " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=%s", (rid,))
+    conn.commit()
+    client = TestClient(create_app(DATABASE_URL))
+
+    superroute = ask(client, '[out:json];relation(31);out geom;').json()["elements"][0]
+    assert "bounds" not in superroute, (
+        "bounds without member geometry becomes a bbox-shaped polygon")
+
+    # A relation with real members keeps its bounds.
+    normal = ask(client, '[out:json];relation(30);out geom;').json()["elements"][0]
+    assert normal["bounds"]["minlat"] == pytest.approx(50.0)
+
+
+def test_out_center_keeps_bounds_for_a_superroute(conn):
+    """`out center` is how hamradiomap places markers; it needs the centre."""
+    from psycopg.types.json import Jsonb as J
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags) VALUES
+                       (40, true, 1, %s), (41, true, 1, %s)""",
+                    (J({f"{PREFIX}:pota": "SUB"}), J({f"{PREFIX}:pota": "SUPER"})))
+        cur.execute("INSERT INTO relation_member VALUES (41,0,'r',40,'')")
+        for rid in (40, 41):
+            cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(9.0,51.0),4326),"
+                        " bbox = ST_MakeEnvelope(8.9,50.9,9.1,51.1,4326) WHERE id=%s", (rid,))
+    conn.commit()
+    client = TestClient(create_app(DATABASE_URL))
+
+    element = ask(client, '[out:json];relation(41);out center tags;').json()["elements"][0]
+    assert element["center"]["lat"] == pytest.approx(51.0, abs=1e-6)
+    assert element["bounds"]["minlat"] == pytest.approx(50.9)

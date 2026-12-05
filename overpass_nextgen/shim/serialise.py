@@ -53,6 +53,30 @@ class Result:
     counts: dict[str, int] = field(default_factory=dict)
 
 
+def _viewport(program: Program) -> tuple[float, float, float, float] | None:
+    """The area the query asked about, which is how zoom is inferred.
+
+    Every bbox in the program is unioned: a union of selectors may overlap, and
+    the largest box is the one that sets how much ground is on screen. Returns
+    None when the query gave no bbox at all, in which case no zoom can be
+    inferred and the coarsest sensible tolerance is used.
+    """
+    boxes: list[tuple] = []
+
+    def walk(statements) -> None:
+        for statement in statements:
+            if isinstance(statement, Select) and statement.bbox:
+                boxes.append(statement.bbox)
+            elif isinstance(statement, Union):
+                walk(statement.branches)
+
+    walk(program.statements)
+    if boxes:
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
+    return program.bbox
+
+
 def run(conn, program: Program) -> Result:
     """Evaluate every statement; produce what the out statements emit."""
     current: Set = _empty()
@@ -63,6 +87,7 @@ def run(conn, program: Program) -> Result:
 
     emitted: list[Element] = []
     seen: set[tuple[str, int]] = set()
+    extent = _viewport(program)
     result = Result()
     for out, ids in pending:
         if "count" in out.modes:
@@ -73,7 +98,7 @@ def run(conn, program: Program) -> Result:
             result.counts["total"] = sum(result.counts[f"{k}s"] for k in ("node", "way", "relation"))
             continue
         result.modes = out.modes
-        for e in collect(conn, ids, out.modes, out.limit, out.order):
+        for e in collect(conn, ids, out.modes, out.limit, out.order, extent):
             key = (e.type, e.id)
             if key in seen:
                 continue

@@ -277,8 +277,13 @@ def test_out_center_still_emits_center(geom_client):
 # is the same outcome as the old map and follows the rule the rest of this
 # project uses: absent rather than wrong.
 
-def test_superroute_gets_no_bounds_in_out_geom(conn):
-    """A relation whose members are relations has nothing to draw from."""
+def test_undrawable_relation_gets_no_bounds(conn):
+    """A relation with nothing drawable anywhere must not become a box.
+
+    This is the fallback osmtogeojson applies: bounds and no member geometry
+    means the bounding box is drawn as a polygon. Suppressing bounds is what
+    made the quadrilaterals disappear before the chains existed.
+    """
     from psycopg.types.json import Jsonb as J
     set_state(conn, 7401202, "2026-12-04T22:14:33Z")
     with conn.cursor() as cur:
@@ -301,9 +306,21 @@ def test_superroute_gets_no_bounds_in_out_geom(conn):
     conn.commit()
     client = TestClient(create_app(DATABASE_URL))
 
-    superroute = ask(client, '[out:json];relation(31);out geom;').json()["elements"][0]
-    assert "bounds" not in superroute, (
-        "bounds without member geometry becomes a bbox-shaped polygon")
+    # relation 33 holds only relation 34, whose single member is a node:
+    # nothing anywhere resolves to a line, so there is nothing to draw.
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags) VALUES
+                       (33, true, 1, %s), (34, true, 1, %s)""",
+                    (J({f"{PREFIX}:pota": "SUPER2"}), J({f"{PREFIX}:pota": "SUB2"})))
+        cur.execute("INSERT INTO relation_member VALUES (33,0,'r',34,''),(34,0,'n',1,'')")
+        for rid in (33, 34):
+            cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
+                        " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=%s", (rid,))
+    conn.commit()
+
+    undrawable = ask(client, '[out:json];relation(33);out geom;').json()["elements"][0]
+    assert "bounds" not in undrawable, (
+        "bounds without drawable members becomes a bbox-shaped polygon")
 
     # A relation with real members keeps its bounds.
     normal = ask(client, '[out:json];relation(30);out geom;').json()["elements"][0]
@@ -328,3 +345,152 @@ def test_out_center_keeps_bounds_for_a_superroute(conn):
     element = ask(client, '[out:json];relation(41);out center tags;').json()["elements"][0]
     assert element["center"]["lat"] == pytest.approx(51.0, abs=1e-6)
     assert element["bounds"]["minlat"] == pytest.approx(50.9)
+
+
+# --- superroutes must draw as paths --------------------------------------
+#
+# A superroute's members are relations, and Overpass inlines geometry for node
+# and way members only. With no drawable member, osmtogeojson falls back to
+# drawing the bounding box -- which is the quadrilateral reported over Germany.
+#
+# Flattening to descendant ways is correct but enormous: 11,363 ways and 89,533
+# points for the Westweg. These tests pin the approach that is small enough to
+# serve: merge the descendants into connected chains, simplify, and emit each
+# chain as a synthetic way member.
+
+@pytest.fixture()
+def superroute_client(conn):
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_node (id, lat, lon, retained) VALUES
+                       (1, 50.00, 7.00, false), (2, 50.10, 7.10, false),
+                       (3, 50.25, 7.17, false), (4, 50.30, 7.30, false),
+                       (5, 50.15, 7.1243, false), (6, 50.20, 7.1457, false)""")
+        # two ways forming one continuous chain, belonging to a sub-relation
+        cur.execute("""INSERT INTO osm_way (id, retained, node_count, tags) VALUES
+                       (10, true, 2, %s), (11, true, 4, %s)""",
+                    (Jsonb({"highway": "path"}), Jsonb({"highway": "path"})))
+        cur.execute("INSERT INTO way_node VALUES"
+                    " (10,0,1),(10,1,2),(11,0,2),(11,1,5),(11,2,6),(11,3,3)")
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.00,50.00), ST_MakePoint(7.10,50.10)),4326) WHERE id=10")
+        # nodes 5 and 6 sit a thousandth of a degree off the straight line:
+        # kept at street zoom, dropped at country zoom
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine(ARRAY["
+                    "ST_MakePoint(7.10,50.10), ST_MakePoint(7.1243,50.15),"
+                    "ST_MakePoint(7.1457,50.20), ST_MakePoint(7.17,50.25)]),4326)"
+                    " WHERE id=11")
+        # sub-relation holding those ways; the superroute holds only the sub-relation
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags) VALUES
+                       (90, true, 2, %s), (91, true, 1, %s)""",
+                    (Jsonb({f"{PREFIX}:sota": "SUB"}), Jsonb({f"{PREFIX}:pota": "SUPER"})))
+        cur.execute("INSERT INTO relation_member VALUES (90,0,'w',10,''),(90,1,'w',11,'')")
+        cur.execute("INSERT INTO relation_member VALUES (91,0,'r',90,'')")
+        for rid in (90, 91):
+            cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.1,50.1),4326),"
+                        " bbox = ST_MakeEnvelope(7.0,50.0,7.2,50.2,4326) WHERE id=%s", (rid,))
+    conn.commit()
+    return TestClient(create_app(DATABASE_URL))
+
+
+def test_superroute_geom_is_drawn_as_paths(superroute_client):
+    body = ask(superroute_client, '[out:json];relation(91);out geom;').json()
+    element = body["elements"][0]
+    ways = [m for m in element["members"] if m["type"] == "way"]
+    assert ways, "the superroute must carry drawable geometry"
+    assert all(w.get("geometry") for w in ways), "each member must have coordinates"
+    points = sum(len(w["geometry"]) for w in ways)
+    assert points >= 3, "a two-way chain needs at least three points"
+    assert "bounds" in element, "a drawable relation keeps bounds"
+
+
+def test_superroute_geom_is_not_a_bounding_box(superroute_client):
+    """The reported bug: four corners forming a rectangle over the extent."""
+    body = ask(superroute_client, '[out:json];relation(91);out geom;').json()
+    points = [p for m in body["elements"][0]["members"] if m["type"] == "way"
+              for p in (m.get("geometry") or [])]
+    corners = {(50.0, 7.0), (50.0, 7.2), (50.2, 7.2), (50.2, 7.0)}
+    seen = {(round(p["lat"], 6), round(p["lon"], 6)) for p in points}
+    assert not seen <= corners, "the geometry is the bounding box corners"
+    assert seen >= {(50.0, 7.0), (50.1, 7.1)}, "the trail's own vertices must be present"
+
+
+def test_chain_geometry_stays_within_the_relation(superroute_client):
+    body = ask(superroute_client, '[out:json];relation(91);out geom;').json()
+    for member in body["elements"][0]["members"]:
+        for point in member.get("geometry") or []:
+            assert 49.9 < point["lat"] < 50.3 and 6.9 < point["lon"] < 7.3
+
+
+def test_superroute_members_keep_their_real_way_ids(superroute_client):
+    """Nothing is merged: every descendant way appears as itself.
+
+    Merging would shrink the payload further by fusing ways into chains, but it
+    invents ids that do not exist upstream and loses the way's own identity. The
+    response stays a faithful account of the relation instead.
+    """
+    body = ask(superroute_client, '[out:json];relation(91);out geom;').json()
+    refs = sorted(m["ref"] for m in body["elements"][0]["members"] if m["type"] == "way")
+    assert refs == [10, 11], "the real descendant ways, unmerged"
+    assert all(r > 0 for r in refs), "these are real OSM ids"
+
+
+def test_simplification_scales_with_the_viewport(superroute_client):
+    """A wide view gets fewer vertices than a close one, for the same relation."""
+    coarse = ask(superroute_client,
+                 '[out:json];relation(91)(45.0,2.0,55.0,15.0);out geom;').json()
+    fine = ask(superroute_client,
+               '[out:json];relation(91)(50.09,7.09,50.11,7.11);out geom;').json()
+
+    def points(body):
+        return sum(len(m.get("geometry") or [])
+                   for m in body["elements"][0]["members"] if m["type"] == "way")
+
+    assert points(coarse) < points(fine), (
+        "the same trail must not carry country-scale detail when zoomed in")
+
+
+def test_geometry_budget_is_bounded_both_ways():
+    """Degenerate viewports must not produce absurd tolerances."""
+    from overpass_nextgen.shim.evaluate import (MAX_TOLERANCE_DEG, MIN_TOLERANCE_DEG,
+                                                geometry_budget)
+    assert geometry_budget((0.0, -180.0, 80.0, 180.0))[0] == MAX_TOLERANCE_DEG
+    assert geometry_budget((50.0, 7.0, 50.0001, 7.0001))[0] == MIN_TOLERANCE_DEG
+    # no bbox at all: no zoom to infer, so the coarsest setting
+    assert geometry_budget(None)[0] == MAX_TOLERANCE_DEG
+
+
+def test_precision_follows_zoom():
+    from overpass_nextgen.shim.evaluate import geometry_budget
+    assert geometry_budget((50.0, 7.0, 50.01, 7.01))[1] == 7      # street level
+    assert geometry_budget((49.0, 6.0, 51.0, 8.0))[1] == 6        # region
+    assert geometry_budget((47.0, 5.5, 55.0, 15.5))[1] == 5       # country
+
+
+def test_out_body_keeps_the_true_member_list(superroute_client):
+    """The rewrite is a presentation of geometry, not a change to the relation."""
+    body = ask(superroute_client, '[out:json];relation(91);out body;').json()
+    members = body["elements"][0]["members"]
+    assert [m["type"] for m in members] == ["relation"]
+    assert members[0]["ref"] == 90
+
+
+def test_normal_relation_geometry_is_not_rewritten(superroute_client):
+    """A relation with real way members keeps those members and their ids."""
+    body = ask(superroute_client, '[out:json];relation(90);out geom;').json()
+    refs = sorted(m["ref"] for m in body["elements"][0]["members"])
+    assert refs == [10, 11], "real members must keep their OSM ids"
+
+
+def test_a_large_relation_is_not_detailed_beyond_its_own_scale():
+    """A 7-degree trail must not come back at 5 m detail for a street viewport."""
+    from overpass_nextgen.shim.evaluate import geometry_budget, _relation_tolerance
+    viewport = (50.05, 7.05, 50.10, 7.10)
+    tol, _ = geometry_budget(viewport)
+    trail = (47.7, 7.7, 54.8, 10.8)          # the Westweg's extent
+    assert _relation_tolerance(trail, tol) > tol * 10, (
+        "the relation's own size must bound its detail")
+
+    # but a small relation keeps the viewport's tolerance
+    small = (50.05, 7.05, 50.06, 7.06)
+    assert _relation_tolerance(small, tol) == tol

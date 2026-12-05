@@ -60,6 +60,25 @@ the dataset. Selectors therefore filter on `retained`.
 schema change plus a backfill over 6.5 million rows, so it is a separate
 decision rather than something to slip in here.
 
+## `out geom`: the shape consumers actually parse
+
+`out geom` inlines coordinates so a client can draw without a second pass:
+
+* a way gets `bounds`, `geometry` (an array of `{lat, lon}`) and `nodes`;
+* a relation gets `bounds` and a `members` list where **way members carry their
+  own `geometry`** and node members carry `lat`/`lon`.
+
+Both details matter more than they look. osmtogeojson reads geometry from the
+members, not from the relation, so a relation emitted without member geometry is
+dropped from the rendered map with no error anywhere. And `center` belongs to
+`out center` only: emitting it under `out geom` makes osmtogeojson produce an
+extra Point feature for every element, which looks like a working map with twice
+the objects.
+
+Member `role` is equally load-bearing. osmtogeojson assembles multipolygons from
+`outer`/`inner`; with empty roles a park boundary becomes a pile of unordered
+lines. The pipeline stored no roles at all until 0.2.3 — see below.
+
 ## Measured agreement
 
 `tools/conformance.py` runs a corpus against this shim and a real Overpass
@@ -84,3 +103,21 @@ Not one remaining difference is a defect in the query language. The claim this
 supports is narrow and worth stating exactly: **the shim implements the language
 correctly over the data it holds**. It is not a drop-in replacement for a
 full-planet Overpass, and it cannot be, because it does not hold a planet.
+
+### A stricter check: what the consumer actually builds
+
+The corpus above compares JSON shapes. For the POTA map the real check is the
+GeoJSON that osmtogeojson produces from that JSON, because that is what gets
+drawn. For the query potamap sends:
+
+```
+[out:json][timeout:60];
+nwr["communication:amateur_radio:pota"](36.0,-9.5,43.8,3.4);out geom;
+
+reference : 84 features — 33 LineString, 24 Polygon, 14 boundary Polygon,
+            8 multipolygon Polygon, 4 multipolygon MultiPolygon, 1 boundary MultiPolygon
+shim      : identical feature set, same ids, same geometry types
+```
+
+Getting there required fixing three things the JSON corpus never touched:
+member geometry, member roles, and `center` leaking into `out geom`.

@@ -75,6 +75,19 @@ dropped from the rendered map with no error anywhere. And `center` belongs to
 extra Point feature for every element, which looks like a working map with twice
 the objects.
 
+`bounds` is subtler than it looks. osmtogeojson draws a relation's bounding box
+as a **polygon** whenever the relation has `bounds` and no member carrying
+geometry. A superroute — a relation whose members are relations — has no member
+geometry of its own, so it became a quadrilateral the size of its whole extent:
+ten of them over Germany, the largest 7.8 degrees across.
+
+So `out geom` emits bounds only when the relation has something to draw from. A
+superroute then does not render, which is what the old Overpass did (it does not
+hold superroutes at all) and is the same absent-over-wrong rule as the rest of
+this project. `out center` is unaffected and still emits centre and bounds, so
+the hamradiomap markers for those relations keep working — the two maps query
+differently and need different things.
+
 Member `role` is equally load-bearing. osmtogeojson assembles multipolygons from
 `outer`/`inner`; with empty roles a park boundary becomes a pile of unordered
 lines. The pipeline stored no roles at all until 0.2.3 — see below.

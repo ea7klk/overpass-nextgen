@@ -238,3 +238,21 @@ def test_out_body_does_not_add_geometry(geom_client):
     body = ask(geom_client, '[out:json];relation(20);out body;').json()
     element = body["elements"][0]
     assert "geometry" not in json.dumps(element["members"][0])
+
+
+def test_out_geom_does_not_emit_center(geom_client):
+    """center is `out center`; emitting it under `out geom` duplicates features.
+
+    osmtogeojson turns any element carrying `center` into a Point as well as its
+    real geometry. Measured on the POTA query: 84 correct features became 168.
+    """
+    body = ask(geom_client, '[out:json];way(10);out geom;').json()
+    assert "center" not in body["elements"][0]
+
+    rel = ask(geom_client, '[out:json];relation(20);out geom;').json()["elements"][0]
+    assert "center" not in rel
+
+
+def test_out_center_still_emits_center(geom_client):
+    body = ask(geom_client, '[out:json];way(10);out center;').json()
+    assert body["elements"][0]["center"]["lat"] == pytest.approx(50.05)

@@ -340,8 +340,13 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
                     e.geometry = coords.get(way_id)
                 if want_bounds and ("way", way_id) in bounds:
                     b = bounds[("way", way_id)]
-                    e.center = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
                     e.bounds = b
+                    # center belongs to `out center` only. Emitting it under
+                    # `out geom` makes osmtogeojson produce an extra Point
+                    # feature for every way: measured as 84 duplicates on the
+                    # POTA query, one per element.
+                    if want_center:
+                        e.center = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
                 elements.append(e)
 
     if ids["relation"]:
@@ -369,8 +374,9 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
                     e.members = parsed
                 if want_bounds and ("relation", rel_id) in bounds:
                     b = bounds[("relation", rel_id)]
-                    e.center = (b[4], b[5])
                     e.bounds = b[:4]
+                    if want_center:
+                        e.center = (b[4], b[5])
                 elements.append(e)
 
     elements.sort(key=lambda e: (_order_key(e.type), e.id))

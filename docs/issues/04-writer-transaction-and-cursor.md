@@ -252,7 +252,7 @@ and far too slow at 6.6M dependencies.
   owns the transaction boundary.
 - Bootstrap (06).
 
-## Open decisions
+## Decisions taken
 
-- Batch size. Recommend one sequence per transaction. Throughput is irrelevant at
+- **One sequence per transaction**, as recommended. Throughput is irrelevant at
   0.45% relevance; a small retry unit is worth more.

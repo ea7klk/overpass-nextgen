@@ -240,7 +240,14 @@ oversight in the resolver.
 - Reading the OSMF Terms of Use in depth. Done once, summarised in
   [`policy-compliance.md`](../policy-compliance.md).
 
-## Open decisions
+## Decisions taken
 
-- Whether to prefer `/full` for ways above a node-count threshold, or always
-  batch. Recommend: batch under 400 node refs, `/full` above.
+- **Neither, exactly.** A queued root is always resolved with one `/full` call —
+  one object and its immediate members — and anything still missing is queued
+  again and fetched in its own call. Batching is used only for the direct refs the
+  writer already has (`resolve_refs`, in chunks of 500).
+  The recommended threshold did not survive contact with the data: expanding a
+  whole closure in one request is not viable when a hiking superroute reaches
+  thousands of ways and tens of thousands of nodes, which at one request per ten
+  seconds is hours per root. One object per call bounds the work and lets the
+  cursor keep moving (`worker.resolve_one`).

@@ -229,9 +229,8 @@ parent way changes when one of its nodes moves.
 - How roots are written (04).
 - Bootstrap (06).
 
-## Open decisions
+## Decisions taken
 
-- Whether to add a FK on `way_node.node_id` → `osm_node(id)`. Recommend **no**:
-  5.4M rows make the check expensive on every write, and OSM guarantees
-  referential integrity, so a violation would mean our bug — better caught by the
-  daily dangling-reference query than by a constraint that stalls the cursor.
+- **No FK on `way_node.node_id`**, as recommended. `node_id` is a plain `bigint`
+  with an index and no `REFERENCES`. A violation means our bug, and the sweep
+  finds it without a constraint that would stall the cursor on every write.

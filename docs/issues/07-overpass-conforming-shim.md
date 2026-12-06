@@ -210,8 +210,10 @@ has its own tests including CORS and compression (brotli, with gzip fallback).
   naming the unsupported construct.
 - Authentication, rate limiting, caching.
 
-## Open decisions
+## Decisions taken
 
-- Framework. Recommend FastAPI/Starlette — Python, same toolchain as the worker.
-- Whether to keep `/api/status`. Recommend minimal, but keep it: existing tooling
-  may probe it.
+- **FastAPI/Starlette**, as recommended — same Python toolchain as the worker.
+- **No `/api/status`.** It was not built. Health is `/healthz`, and the three
+  observability pages are `/dashboard`, `/queue` and `/database`, each with a
+  `*.json` sibling. Nothing in the cluster was found probing `/api/status`; if a
+  consumer turns out to, it is a route rather than a redesign.

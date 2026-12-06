@@ -179,6 +179,9 @@ clears and reloads.
 - Replaying the gap (04, unchanged).
 - Recovery after corruption (design §11, manual).
 
-## Open decisions
+## Decisions taken
 
-- None. The PBF is kept by decision; bootstrap reads it and leaves it in place.
+- **The PBF was to be kept**; bootstrap reads it and leaves it in place. That
+  decision was reversed on 2026-12-06 — the file was deleted with the old
+  namespace. Bootstrap still does not modify its input; there is just no local
+  input to leave in place.

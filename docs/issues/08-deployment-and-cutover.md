@@ -145,7 +145,13 @@ python3 -m radio_overpass_nextgen.status --json
 - Any change to the Overpass pods beyond what they do themselves during a slot
   cutover.
 
-## Open decisions
+## Decisions taken
 
-- None outstanding; the three open questions were settled (PBF kept, held roots
-  permanent, CronJob removed after two weeks).
+- Held roots: **permanent**, surfaced in status. Unchanged.
+- CronJob: **was to be removed after two weeks**; removed with the namespace on
+  the first day instead, because it was already suspended and one `kubectl patch`
+  from rebuilding without the lz4 flag.
+- PBF: **was to be kept**; deleted on 2026-12-06 with the namespace. It was 94 GB
+  and reproducible from a mirror, and the instance it was kept for no longer
+  exists. This is the decision with the longest tail: recovery now requires a
+  download, and the bootstrap Job can only take an extract that fits in 5 GiB.

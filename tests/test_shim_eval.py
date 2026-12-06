@@ -5,6 +5,7 @@ not merely that a query parses.
 """
 import json
 
+import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
@@ -494,3 +495,124 @@ def test_a_large_relation_is_not_detailed_beyond_its_own_scale():
     # but a small relation keeps the viewport's tolerance
     small = (50.05, 7.05, 50.06, 7.06)
     assert _relation_tolerance(small, tol) == tol
+
+
+# --- round-trip count ----------------------------------------------------
+#
+# Simplification cut the payload (818k points -> 234k on the Germany query) but
+# the server still took 2.6 s, because it issued 290 database queries: one per
+# relation for member geometry, one per superroute for its expansion. Measured
+# by profiling: _expand_superroute 1.5 s over 16 calls, _add_member_geometry
+# 1.1 s over 274. Geometry assembly must not scale with the number of relations.
+
+def test_geometry_assembly_uses_a_bounded_number_of_queries(conn):
+    """Relations must be assembled in bulk, not one query at a time.
+
+    Before this, a country view issued ~290 queries; every extra relation cost
+    another round trip. The assertion is on the shape of the work, not on a
+    millisecond, so it stays valid as the dataset grows.
+    """
+    from overpass_nextgen.shim import evaluate as ev
+
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_node (id, lat, lon, retained) VALUES
+                       (1, 50.00, 7.00, false), (2, 50.10, 7.10, false),
+                       (3, 50.20, 7.20, false), (4, 50.30, 7.30, false)""")
+        cur.execute("""INSERT INTO osm_way (id, retained, node_count, tags) VALUES
+                       (10, true, 2, %s), (11, true, 2, %s)""",
+                    (Jsonb({"highway": "path"}), Jsonb({"highway": "path"})))
+        cur.execute("INSERT INTO way_node VALUES (10,0,1),(10,1,2),(11,0,2),(11,1,3)")
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.0,50.0), ST_MakePoint(7.1,50.1)),4326) WHERE id=10")
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.1,50.1), ST_MakePoint(7.2,50.2)),4326) WHERE id=11")
+        # several ordinary relations plus a superroute, so a per-relation query
+        # would be plainly visible in the count
+        for rid in range(100, 120):
+            cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags)
+                           VALUES (%s, true, 2, %s)""",
+                        (rid, Jsonb({f"{PREFIX}:sota": f"S{rid}"})))
+            cur.execute("INSERT INTO relation_member VALUES (%s,0,'w',10,''),(%s,1,'w',11,'')",
+                        (rid, rid))
+            cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.1,50.1),4326),"
+                        " bbox = ST_MakeEnvelope(7.0,50.0,7.2,50.2,4326) WHERE id=%s", (rid,))
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags)
+                       VALUES (200, true, 2, %s)""", (Jsonb({f"{PREFIX}:pota": "SUPER"}),))
+        cur.execute("INSERT INTO relation_member VALUES (200,0,'r',100,''),(200,1,'r',101,'')")
+        cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.1,50.1),4326),"
+                    " bbox = ST_MakeEnvelope(7.0,50.0,7.2,50.2,4326) WHERE id=200")
+    conn.commit()
+
+    calls = []
+    real_cursor = psycopg.Cursor.execute
+
+    def counting(self, query, params=None, **kw):
+        calls.append(query.split("\n")[0][:40])
+        return real_cursor(self, query, params, **kw)
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(psycopg.Cursor, "execute", counting)
+    try:
+        client = TestClient(create_app(DATABASE_URL))
+        # every relation in scope: 20 ordinary ones plus the superroute
+        body = ask(client, '[out:json];relation["communication:amateur_radio:sota"];out geom;').json()
+    finally:
+        monkey.undo()
+
+    assert body["elements"], "the relations must actually be returned"
+    assert len(calls) <= 12, (
+        f"{len(calls)} queries for 3 relations; assembly must be batched, "
+        f"not one query per relation. queries: {calls}")
+
+
+def test_superroute_expansion_is_limited_to_the_viewport(conn):
+    """Only the descent the window can show.
+
+    Measured on a city view of the Black Forest: five trails intersect the
+    window, their combined descent is 26,439 ways, and 28 of those cross the
+    window. The other 26,411 are paid for in transfer, in JSON parsing, and in
+    osmtogeojson's quadratic scan over every way member -- 71 s for a country
+    view in the browser.
+
+    Ways are kept whole: a way that crosses the boundary is included entire.
+    Nothing is clipped, merged or dropped.
+    """
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO osm_node (id, lat, lon, retained) VALUES
+                       (1, 50.00, 7.00, false), (2, 50.10, 7.10, false),
+                       (3, 60.00, 7.00, false), (4, 60.10, 7.10, false)""")
+        cur.execute("""INSERT INTO osm_way (id, retained, node_count, tags) VALUES
+                       (10, true, 2, %s), (11, true, 2, %s)""",
+                    (Jsonb({"highway": "path"}), Jsonb({"highway": "path"})))
+        cur.execute("INSERT INTO way_node VALUES (10,0,1),(10,1,2),(11,0,3),(11,1,4)")
+        # way 10 sits in the view, way 11 far north of it
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.0,50.0), ST_MakePoint(7.1,50.1)),4326) WHERE id=10")
+        cur.execute("UPDATE osm_way SET geom = ST_SetSRID(ST_MakeLine("
+                    "ST_MakePoint(7.0,60.0), ST_MakePoint(7.1,60.1)),4326) WHERE id=11")
+        cur.execute("""INSERT INTO osm_relation (id, retained, member_count, tags) VALUES
+                       (90, true, 2, %s), (91, true, 1, %s)""",
+                    (Jsonb({f"{PREFIX}:sota": "SUB"}), Jsonb({f"{PREFIX}:pota": "SUPER"})))
+        cur.execute("INSERT INTO relation_member VALUES (90,0,'w',10,''),(90,1,'w',11,'')")
+        cur.execute("INSERT INTO relation_member VALUES (91,0,'r',90,'')")
+        for rid in (90, 91):
+            cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
+                        " bbox = ST_MakeEnvelope(7.0,50.0,7.1,60.1,4326) WHERE id=%s", (rid,))
+    conn.commit()
+    client = TestClient(create_app(DATABASE_URL))
+
+    # a window around way 10 only
+    in_view = ask(client, '[out:json];relation(91)(49.9,6.9,50.2,7.2);out geom;').json()
+    refs = [m["ref"] for m in in_view["elements"][0]["members"] if m["type"] == "way"]
+    assert refs == [10], f"expected only the visible way, got {refs}"
+
+    # no bbox at all: nothing to trim, so both come back
+    unbounded = ask(client, '[out:json];relation(91);out geom;').json()
+    refs = sorted(m["ref"] for m in unbounded["elements"][0]["members"] if m["type"] == "way")
+    assert refs == [10, 11], "without a viewport there is nothing to trim"
+
+    # the element itself is always returned, whatever the window
+    assert in_view["elements"][0]["type"] == "relation"
+    assert in_view["elements"][0]["id"] == 91

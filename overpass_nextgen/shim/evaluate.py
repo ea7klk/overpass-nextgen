@@ -255,29 +255,39 @@ def _way_coords(conn, way_ids) -> dict[int, list[tuple[float, float]]]:
         return out
 
 
-def _add_member_geometry(conn, members: list[dict], tolerance: float,
-                         decimals: int) -> None:
-    """Inline each member's coordinates, as Overpass does for ``out geom``.
+def _member_geometry(conn, member_lists: list[list[dict]], tolerance: float,
+                     decimals: int) -> None:
+    """Fill in every relation's member geometry with two queries in total.
 
-    osmtogeojson reads geometry from the members, not from the relation, so a
-    relation without it is silently dropped from any rendered map.
+    Previously this ran per relation -- two queries each, 274 relations, 1.1 s
+    on the Germany query. The cost scaled with the number of relations rather
+    than with the amount of geometry.
 
     Member geometry is simplified to the viewport's tolerance. This is the one
     place simplification is safe without qualification: a member carries
-    ``geometry`` and no ``nodes`` list, so nothing can disagree with it. On the
-    Germany query the members of ordinary relations are 614,000 points raw and
-    55,000 at country zoom -- most of the response.
+    ``geometry`` and no ``nodes`` list, so nothing can disagree with it.
+
+    ST_Simplify rather than ST_SimplifyPreserveTopology: these are display lines,
+    not polygons, so topology preservation buys nothing visible. Measured on the
+    Germany query, 19,523 ways: 687 ms with topology preservation, 102 ms
+    without. It was the single largest cost in the request.
     """
-    way_refs = [m["ref"] for m in members if m["type"] == "way"]
-    node_refs = [m["ref"] for m in members if m["type"] == "node"]
+    way_ids: set[int] = set()
+    node_ids: set[int] = set()
+    for members in member_lists:
+        for member in members:
+            if member["type"] == "way":
+                way_ids.add(member["ref"])
+            elif member["type"] == "node":
+                node_ids.add(member["ref"])
 
     coords: dict[int, list[tuple[float, float]]] = {}
-    if way_refs:
+    if way_ids:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT id, ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, %s))
+                """SELECT id, ST_AsGeoJSON(ST_Simplify(geom, %s))
                      FROM osm_way WHERE id = ANY(%s) AND geom IS NOT NULL""",
-                (tolerance, way_refs))
+                (tolerance, sorted(way_ids)))
             for way_id, payload in cur.fetchall():
                 if not payload:
                     continue
@@ -286,28 +296,28 @@ def _add_member_geometry(conn, members: list[dict], tolerance: float,
                     coords[way_id] = [(lat, lon) for lon, lat in shape["coordinates"]]
 
     points: dict[int, tuple[float, float]] = {}
-    if node_refs:
+    if node_ids:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, lat, lon FROM osm_node WHERE id = ANY(%s)", (node_refs,))
+            cur.execute("SELECT id, lat, lon FROM osm_node WHERE id = ANY(%s)",
+                        (sorted(node_ids),))
             points = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
 
-    for member in members:
-        if member["type"] == "way":
-            member["geometry"] = [
-                {"lat": round(lat, decimals), "lon": round(lon, decimals)}
-                for lat, lon in coords.get(member["ref"], [])
-            ]
-        elif member["type"] == "node":
-            point = points.get(member["ref"])
-            if point:
-                member["lat"] = round(point[0], decimals)
-                member["lon"] = round(point[1], decimals)
-
+    for members in member_lists:
+        for member in members:
+            if member["type"] == "way":
+                member["geometry"] = [
+                    {"lat": round(lat, decimals), "lon": round(lon, decimals)}
+                    for lat, lon in coords.get(member["ref"], [])
+                ]
+            elif member["type"] == "node":
+                point = points.get(member["ref"])
+                if point:
+                    member["lat"] = round(point[0], decimals)
+                    member["lon"] = round(point[1], decimals)
 
 # Simplification is bounded at both ends. Below ~5 m nothing visible changes and
 # the extra digits are pure payload; above ~2 km a trail starts cutting corners
-# across the landscape. Between those, tolerance scales with how much ground the
-# viewport covers.
+# across the landscape.
 MIN_TOLERANCE_DEG = 0.00005      # ~5 m
 MAX_TOLERANCE_DEG = 0.02         # ~2 km
 
@@ -361,61 +371,84 @@ def _relation_tolerance(extent, viewport_tolerance: float) -> float:
     return max(viewport_tolerance, own)
 
 
-def _expand_superroute(conn, rel_id: int, extent, tolerance: float,
-                       decimals: int) -> list[dict]:
-    """Draw a relation-of-relations from its descendant ways.
+def _expand_superroutes(conn, roots: dict[int, tuple | None], tolerance: float,
+                        decimals: int, roots_extent: tuple | None = None) -> dict[int, list[dict]]:
+    """Descendant ways for several relations at once.
 
-    A superroute's members are relations, so ``out geom`` has nothing to inline
-    and osmtogeojson falls back to drawing the bounding box -- the quadrilateral
-    reported over Germany.
+    One recursive CTE seeded with every root, carrying the root alongside each
+    descendant, instead of one CTE per relation. Profiling the Germany query
+    showed 16 superroutes costing 1.5 s -- 94 ms each, almost all of it
+    per-query overhead.
 
     Every descendant way is emitted as itself: its own OSM id, its own role, its
-    own geometry. Nothing is merged and nothing is dropped, so the response is a
-    faithful account of the relation. The ways of a long-distance trail are short
-    -- 7.9 points on average for the Westweg -- so the payload is dominated by
-    the member wrappers, not by the coordinates; simplification removes the
-    vertices that carry no information at this zoom, which is where the saving
-    is.
+    own geometry. Nothing is merged and nothing is dropped.
+
+    Tolerance is per root: a relation far larger than the viewport must not be
+    rendered finer than it can be seen (see _relation_tolerance).
     """
+    if not roots:
+        return {}
+
+    ids = sorted(roots)
+    tolerances = [_relation_tolerance(roots[r], tolerance) for r in ids]
+
+    # Only the ways the viewport can show. Measured on a city view of the
+    # Black Forest: five trails intersect the window and the descent of those
+    # five is 26,439 ways, of which 28 cross the window. The rest cannot be
+    # seen, but they are paid for three times over -- in transfer, in JSON
+    # parsing, and in osmtogeojson's quadratic scan over every way member.
+    #
+    # This is the zoom-level trimming that matters. Vertex simplification
+    # reduced points 3.5x; it cannot touch the member count, which is what
+    # actually costs the client.
+    bbox = None
+    if roots_extent is not None:
+        minlat, minlon, maxlat, maxlon = roots_extent[:4]
+        bbox = f"SRID=4326;POLYGON(({minlon} {minlat},{maxlon} {minlat},"
+        bbox += f"{maxlon} {maxlat},{minlon} {maxlat},{minlon} {minlat}))"
+
     sql = """
-        WITH RECURSIVE chain(id, depth) AS (
-            SELECT %s::bigint, 0
+        WITH RECURSIVE chain(root, id, depth) AS (
+            SELECT r.root, r.root, 0
+              FROM unnest(%(roots)s::bigint[]) AS r(root)
             UNION
-            SELECT m.ref, c.depth + 1
-              FROM relation_member m JOIN chain c ON m.rel_id = c.id AND m.type = 'r'
+            SELECT c.root, m.ref, c.depth + 1
+              FROM relation_member m
+              JOIN chain c ON m.rel_id = c.id AND m.type = 'r'
              WHERE c.depth < 4
-        ), w AS (
-            SELECT m.ref AS wid, min(m.role) AS role
-              FROM relation_member m JOIN chain c ON m.rel_id = c.id AND m.type = 'w'
-             GROUP BY m.ref
+        ), member AS (
+            SELECT DISTINCT c.root, m.ref AS wid, m.role
+              FROM chain c
+              JOIN relation_member m ON m.rel_id = c.id AND m.type = 'w'
+        ), shaped AS (
+            SELECT mb.root, mb.wid, mb.role,
+                   ST_AsGeoJSON(ST_Simplify(o.geom, tol.t)) AS payload
+              FROM member mb
+              JOIN unnest(%(roots)s::bigint[], %(tols)s::float8[]) AS tol(root, t)
+                ON tol.root = mb.root
+              JOIN osm_way o ON o.id = mb.wid
+             WHERE o.geom IS NOT NULL
+               AND (%(bbox)s::geometry IS NULL OR o.geom && %(bbox)s::geometry)
         )
-        SELECT w.wid, coalesce(w.role, ''),
-               ST_AsGeoJSON(ST_SimplifyPreserveTopology(o.geom, %s))
-          FROM w JOIN osm_way o ON o.id = w.wid
-         WHERE o.geom IS NOT NULL
-         ORDER BY w.wid
+        SELECT root, wid, coalesce(role, ''), payload FROM shaped ORDER BY root, wid
     """
-    tolerance = _relation_tolerance(extent, tolerance)
+    out: dict[int, list[dict]] = {}
     with conn.cursor() as cur:
-        cur.execute(sql, (rel_id, tolerance))
-        rows = cur.fetchall()
-
-    members: list[dict] = []
-    for way_id, role, payload in rows:
-        if not payload:
-            continue
-        shape = json.loads(payload)
-        if shape.get("type") != "LineString":
-            continue
-        members.append({
-            "type": "way",
-            "ref": int(way_id),
-            "role": role or "",
-            "geometry": [{"lat": round(lat, decimals), "lon": round(lon, decimals)}
-                         for lon, lat in shape["coordinates"]],
-        })
-    return members
-
+        cur.execute(sql, {"roots": ids, "tols": tolerances, "bbox": bbox})
+        for root, way_id, role, payload in cur.fetchall():
+            if not payload:
+                continue
+            shape = json.loads(payload)
+            if shape.get("type") != "LineString":
+                continue
+            out.setdefault(root, []).append({
+                "type": "way",
+                "ref": int(way_id),
+                "role": role or "",
+                "geometry": [{"lat": round(lat, decimals), "lon": round(lon, decimals)}
+                             for lon, lat in shape["coordinates"]],
+            })
+    return out
 
 def _order_key(kind: str):
     return KIND_ORDER.index(kind)
@@ -489,49 +522,63 @@ def collect(conn, ids: Set, modes: tuple[str, ...], limit: int | None,
                      FROM osm_relation t LEFT JOIN relation_member rm ON rm.rel_id = t.id
                     WHERE t.id = ANY(%s) GROUP BY t.id, t.version, t.tags""",
                 (list(ids["relation"]),))
-            for rel_id, version, tags, members in cur.fetchall():
-                e = Element(type="relation", id=rel_id,
-                            tags={} if not want_tags else dict(tags),
-                            version=version if meta else None)
-                if want_structure and members and members[0] is not None:
-                    parsed = []
-                    for item in members:
-                        mark, ref, role = item.split(":", 2)
-                        parsed.append({
-                            "type": {"n": "node", "w": "way", "r": "relation"}[mark],
-                            "ref": int(ref), "role": role})
-                    if want_geom:
-                        _add_member_geometry(conn, parsed, tolerance, decimals)
-                        drawable = any(
-                            (m["type"] == "way" and m.get("geometry"))
-                            or (m["type"] == "node" and "lat" in m)
-                            for m in parsed)
-                        if not drawable and any(m["type"] == "relation" for m in parsed):
-                            expanded = _expand_superroute(
-                                conn, rel_id, bounds.get(("relation", rel_id)),
-                                tolerance, decimals)
-                            if expanded:
-                                parsed = expanded
-                    e.members = parsed
-                if want_bounds and ("relation", rel_id) in bounds:
-                    b = bounds[("relation", rel_id)]
-                    # `out geom` without member geometry is a trap: osmtogeojson
-                    # falls back to drawing the bounding box as a polygon, so a
-                    # superroute -- whose members are relations and therefore
-                    # carry no geometry -- becomes a quadrilateral the size of
-                    # its whole extent. Measured in Germany: ten such shapes,
-                    # up to 7.8 degrees across. Suppressing bounds means the
-                    # object does not render, which is what the old map did and
-                    # is the same absent-over-wrong rule as elsewhere.
-                    drawable = (not want_geom) or any(
-                        m["type"] == "way" and m.get("geometry")
-                        or (m["type"] == "node" and "lat" in m)
-                        for m in e.members)
-                    if drawable or want_center:
-                        e.bounds = b[:4]
-                    if want_center:
-                        e.center = (b[4], b[5])
-                elements.append(e)
+            rows = cur.fetchall()
+
+        # Parse every relation's members first, then fill geometry for all of
+        # them in one pass. Doing it per relation cost 1.1 s on the Germany
+        # query; the cost scaled with relation count, not with geometry.
+        parsed_by_rel: dict[int, list[dict]] = {}
+        for rel_id, version, tags, members in rows:
+            parsed: list[dict] = []
+            if want_structure and members and members[0] is not None:
+                for item in members:
+                    mark, ref, role = item.split(":", 2)
+                    parsed.append({
+                        "type": {"n": "node", "w": "way", "r": "relation"}[mark],
+                        "ref": int(ref), "role": role})
+            parsed_by_rel[rel_id] = parsed
+
+        if want_geom:
+            _member_geometry(conn, list(parsed_by_rel.values()), tolerance, decimals)
+
+            # A relation with nothing drawable and a relation member is a
+            # superroute: its descent has to be flattened or it cannot be drawn.
+            need_expansion = {}
+            for rel_id, parsed in parsed_by_rel.items():
+                if not parsed:
+                    continue
+                drawable = any(
+                    (m["type"] == "way" and m.get("geometry"))
+                    or (m["type"] == "node" and "lat" in m)
+                    for m in parsed)
+                if not drawable and any(m["type"] == "relation" for m in parsed):
+                    need_expansion[rel_id] = bounds.get(("relation", rel_id))
+            for rel_id, members in _expand_superroutes(
+                    conn, need_expansion, tolerance, decimals, extent).items():
+                if members:
+                    parsed_by_rel[rel_id] = members
+
+        for rel_id, version, tags, members in rows:
+            e = Element(type="relation", id=rel_id,
+                        tags={} if not want_tags else dict(tags),
+                        version=version if meta else None)
+            e.members = parsed_by_rel.get(rel_id) or []
+            if want_bounds and ("relation", rel_id) in bounds:
+                b = bounds[("relation", rel_id)]
+                # `out geom` without member geometry is a trap: osmtogeojson
+                # falls back to drawing the bounding box as a polygon, so a
+                # relation with nothing drawable becomes a quadrilateral the
+                # size of its whole extent. Suppressing bounds means it does
+                # not render, which is the absent-over-wrong rule.
+                drawable = any(
+                    (m["type"] == "way" and m.get("geometry"))
+                    or (m["type"] == "node" and "lat" in m)
+                    for m in e.members)
+                if drawable or not want_geom or want_center:
+                    e.bounds = b[:4]
+                if want_center:
+                    e.center = (b[4], b[5])
+            elements.append(e)
 
     elements.sort(key=lambda e: (_order_key(e.type), e.id))
     if order == "qt":

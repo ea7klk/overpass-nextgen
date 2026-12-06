@@ -121,6 +121,12 @@ count -- it scans every way already seen, once per member, and says so
 Payload is 47–65% smaller too, because GeoJSON carries one coordinate list per
 element instead of both `nodes` and `geometry`.
 
+The document is assembled in PostGIS (`ST_Collect` + `ST_AsGeoJSON`) and spliced
+into the response as text, never parsed in Python: 510 ms against 2,120 ms for
+building it from the interpreter's element pipeline, and 18% smaller. Do not
+"simplify" this by reusing `run()` — the pipeline produces per-way geometry with
+refs and roles, which is exactly the shape GeoJSON does not want.
+
 `out count` is refused with a 400 pointing at `/api/interpreter`: an empty
 FeatureCollection would read as "no results" rather than "wrong endpoint".
 

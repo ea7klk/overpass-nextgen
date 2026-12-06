@@ -684,3 +684,42 @@ errors on either.
 hrm's win is smaller and worth stating: it never converted Overpass JSON, and
 its `out center tags` response was already points-only, so it gains the shared
 endpoint and a slightly smaller body rather than the 19x.
+
+## 19. GeoJSON assembled in PostGIS (2026-12-06)
+
+§18 built the GeoJSON in Python from the interpreter's element pipeline. That
+pipeline exists to produce Overpass JSON — per-way geometry with refs and roles —
+and GeoJSON wants the opposite: one geometry per element. The detour parsed
+87,000 geometries and rebuilt them.
+
+PostGIS does it itself now: `ST_Collect` + `ST_AsGeoJSON`, with the text spliced
+into the document unparsed.
+
+Germany view, 508 features:
+
+| | time | size |
+|---|---|---|
+| Python assembly (§18) | 2,120 ms | 4.79 MiB |
+| PostGIS assembly | **510 ms** | **3.93 MiB** |
+
+4.2x faster, 18% smaller. On the deployment:
+
+| view | brotli on the wire | time |
+|---|---|---|
+| city | 1.6 KB | 0.22 s |
+| region | 210 KB | 0.24 s |
+| country | 1.13 MB | 0.67 s |
+
+Two things a naive `ST_Collect` gets wrong, both now covered by tests:
+
+- it always returns `MULTI*`, even for a single member, so a relation with one
+  way would have become a MultiLineString; the result is collapsed when
+  `ST_NumGeometries` is 1.
+- `out center` is a different query, not a flag on the same one. hrm depends on
+  it: a relation's stored `geom` is already its centre point; a way's is the
+  centre of its envelope.
+
+Verified in a browser: pota fetches only `/api/geojson` and opens trail popups
+("Westweg National Historic Trail DE-1016"); hrm reports "52 resources shown" and
+opens "Paisaje Protegido Corredor Verde del Guadiamar way/277406756". No page
+errors on either.

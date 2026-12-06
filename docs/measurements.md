@@ -647,3 +647,40 @@ Country-scale views are still slow, and no shim-side change fixes them: with
 every way in view, the 74,346 features are real, and osmtogeojson is quadratic
 in them. The only lever is member count, which means merging the descent into
 chains — deliberately not done, to keep every way's own OSM id. See issue 09.
+
+## 18. GeoJSON endpoint (2026-12-06)
+
+§17 ended with a country view taking 143 s in the browser, almost all of it in
+osmtogeojson. The shim now answers the same query as a FeatureCollection at
+`/api/geojson`, and both maps use it.
+
+Server, Germany view, 516 features:
+
+| | raw | brotli |
+|---|---|---|
+| `/api/interpreter` | 12,790,683 | 2,134,533 |
+| `/api/geojson` | **5,020,857** | **1,409,977** |
+
+61% smaller raw, 34% smaller compressed — GeoJSON carries one coordinate list
+per element instead of both `nodes` and `geometry`, and one feature per relation
+instead of one per member way.
+
+Browser, end to end (fetch + parse + `L.geoJSON`):
+
+| view | before | after | features before → after |
+|---|---|---|---|
+| city | 263 ms | **224 ms** | 24,958 → 3 |
+| region | 2.4 s | **580 ms** | 13,165 → 46 |
+| country | 143 s | **7.6 s** | 74,346 → 516 |
+
+Country is 19x faster; the remaining time is transfer, not parsing (parse 36 ms,
+Leaflet 30 ms, fetch 7.5 s).
+
+Both maps verified in a browser: pota opens trail popups from ordinary clicks on
+geometry (16 of 121 grid points hit, "Westweg National Historic Trail
+DE-1016"), and hrm opens marker popups ("Parque Periurbano Porzuna"). No page
+errors on either.
+
+hrm's win is smaller and worth stating: it never converted Overpass JSON, and
+its `out center tags` response was already points-only, so it gains the shared
+endpoint and a slightly smaller body rather than the 19x.

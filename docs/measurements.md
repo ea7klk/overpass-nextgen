@@ -575,3 +575,75 @@ answers 2 bytes with no `Content-Encoding`.
 
 In a browser, the map's first interpreter response arrives in ~1.05 s carrying
 553 KB of brotli, and trail popups still open.
+
+## 17. Where "slow" actually was (2026-12-06)
+
+Vertex simplification was already working — 818k points down to 234k on the
+Germany query — so the cost was elsewhere. Measured in the browser, per stage:
+
+| stage | country view |
+|---|---|
+| fetch | 4.0 s |
+| `JSON.parse` | 0.12 s |
+| `osmtogeojson` | **71 s** |
+
+osmtogeojson is the whole problem. Its relation handling scans every way already
+seen, once per way member, and says so:
+
+```js
+if (ways.some(function (way) { // todo: this is slow :(
+```
+
+Isolated, with no network or rendering:
+
+| way members | osmtogeojson |
+|---|---|
+| 500 | 11 ms |
+| 1,000 | 17 ms |
+| 2,000 | 53 ms |
+| 4,000 | 157 ms |
+| 8,000 | 540 ms |
+
+Quadratic. 71,607 members predict ~45 s, which matches the 71 s measured with
+parsing and rendering around it. Point count does not enter this at all, which is
+why simplification could not help.
+
+### And most of those members were invisible
+
+A city view of the Black Forest: five trails intersect the window, their
+combined descent is 26,439 ways, and **28** of those cross the window.
+
+Superroute expansion is now filtered to ways intersecting the query's bounding
+box. Ways stay whole, nothing is clipped or merged, and the relation element is
+always returned — but the geometry the viewport cannot show is no longer sent.
+
+| view | before | after |
+|---|---|---|
+| city | 2.03 MiB, 26,439 ways, 24,958 features | **0.20 MiB, 288 ways, 24 features** |
+| region | 5.28 MiB | **2.44 MiB** |
+| country | 13.72 MiB | 13.72 MiB (everything is in view) |
+
+Browser, end to end for the query (fetch + parse + osmtogeojson):
+
+| view | total | features |
+|---|---|---|
+| city | **263 ms** | 24 |
+| region | 2.4 s | 13,165 |
+| country | 143 s | 74,346 |
+
+### Server side
+
+Profiling found one query per relation for member geometry (274 calls, 1.1 s) and
+one per superroute for its descent (16 calls, 1.5 s). Both are now single batched
+statements: **290 queries to 12**, 2.6 s to 1.5 s nationwide.
+
+`ST_Simplify` replaced `ST_SimplifyPreserveTopology`: these are display lines,
+not polygons, and topology preservation cost 687 ms against 102 ms over 19,523
+ways.
+
+### What is left
+
+Country-scale views are still slow, and no shim-side change fixes them: with
+every way in view, the 74,346 features are real, and osmtogeojson is quadratic
+in them. The only lever is member count, which means merging the descent into
+chains — deliberately not done, to keep every way's own OSM id. See issue 09.

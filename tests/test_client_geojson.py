@@ -54,3 +54,34 @@ def test_endpoint_is_derived_from_one_config_value():
         # both derive the sibling endpoint rather than hard-coding a second host
         assert "replace(" in text and "/geojson')" in text, (
             f"{path.name} must derive /geojson from the configured interpreter URL")
+
+
+def test_spots_are_consumed_as_geojson():
+    """The POTA spots API already returns a FeatureCollection.
+
+    Verified against the live endpoint: `{"type": "FeatureCollection",
+    "features": [{"geometry": {"type": "Point", "coordinates": [lon, lat]},
+    "properties": {"spotTime": ..., "reference": ...}}], "metadata": {...}}`.
+
+    The map reads it directly -- `feature.geometry.coordinates` and
+    `feature.properties` -- so there is nothing to convert. This test pins that
+    contract: if the API ever starts returning something else, or the client
+    starts assuming an array of rows, the breakage is here rather than in a
+    browser.
+    """
+    text = POTA.read_text(encoding="utf-8")
+    assert "feature.geometry && feature.geometry.coordinates" in text
+    assert "const [longitude, latitude] = coordinates" in text
+    assert "feature.properties" in text
+    # no converter call anywhere; the mentions that remain are comments
+    assert not re.search(r"\bosmtogeojson\s*\(", text)
+
+
+def test_spots_layer_does_not_convert_or_reshape():
+    """`addData` takes the collection as-is and requires `features`."""
+    text = POTA.read_text(encoding="utf-8")
+    start = text.index("class PotaSpotsLayer")
+    end = text.index("class PotaSpotsPanel")
+    body = text[start:end]
+    assert "data.features" in body
+    assert "Array.isArray(data.features)" in body

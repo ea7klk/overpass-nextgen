@@ -355,18 +355,27 @@ orphan detection                            104 ms
 
 ## 13. Current cluster state
 
+As measured on 2026-12-06, after the cutover:
+
 ```
-namespace      overpass-radio
+namespace      radio-overpass-next
 node           spainip-k3s, 12 cpu, 62.7 GiB RAM
-disk           /dev/md2 436 GB, 173 GB free
-PVCs           planet 220Gi (94 GB used), filtered 25Gi,
-               databases 100Gi (3.8 GB used), state 5Gi
-active slot    blue, replicate_id 7399363
-CronJob        overpass-radio-replication, SUSPENDED
+disk           /dev/md2 436 GB, 148 GB used, 267 GB free
+PVCs           overpass-next-postgis 20Gi (2.3 GB used, retained-local-path)
+               overpass-next-state   5Gi  (57 MB used, local-path)
+workloads      shim 1/1, worker 1/1, postgis 1/1
+upstream       replication sequence 7,404,012
 ```
 
-The CronJob is suspended because it rebuilds the database every four hours
-without the compression flag, which would undo the size reduction.
+The namespace this section used to describe — `overpass-radio`, with a 220Gi
+planet claim holding a 94 GB PBF, 100Gi of Overpass databases, a blue/green slot
+pair and a suspended rebuild CronJob — was deleted on 2026-12-06. That is where
+the 97 GB of freed disk came from.
+
+Note that the claim sizes are not budgets: `local-path` and
+`retained-local-path` provision a directory on `/dev/md2` and enforce no quota.
+Measured here: a 1Gi claim accepted a 2.0 GB file. The `20Gi` on the PostGIS
+claim describes intent, not a boundary; the `2.3 GB used` is the real number.
 
 ## 14. Request-spacing limiter
 

@@ -113,14 +113,34 @@ because readers would see the old data until the rename — that remains worth
 doing if bootstrap ever has to run against a live system rather than one with the
 worker stopped.
 
-### The Job cannot carry a planet PBF
+### The Job's 5 GiB volume is a label, not a limit
 
-`fleet/radio-overpass-next/bootstrap-job.yaml` mounts `overpass-next-state` (5
-GiB) at `/bootstrap` and passes `/bootstrap/source.osm.pbf`. A planet PBF is
-94 GB. As configured, the Job can only bootstrap from an extract that fits in
-5 GiB — which is enough for a regional file and nowhere near enough for what the
-document above describes. Recovery from a planet file would need a larger volume
-or a streaming source, and that is a change to the manifest, not to the code.
+`fleet/radio-overpass-next/bootstrap-job.yaml` mounts `overpass-next-state` at
+`/bootstrap` and passes `/bootstrap/source.osm.pbf`. The claim requests 5 GiB and
+a planet PBF is 94 GB.
+
+**That is not a problem, and an earlier version of this section said it was.**
+The volume is provisioned by `rancher.io/local-path`, which creates a directory
+under `/var/lib/rancher/k3s/storage` on the host and exposes it as a `local:` PV.
+The `capacity.storage: 5Gi` field is written into the PV spec and enforced by
+nothing: there is no filesystem quota and no per-volume accounting. The only
+limit is free space on `/dev/md2`, which the provisioner does not consult.
+
+Measured 2026-12-06: a scratch PVC requesting **1 GiB** accepted a **2.0 GB**
+file (`dd bs=1M count=2048` → `2.0G`, `df /data` → 435.8G device, 264.1G free).
+The claim was a number in an object; the write succeeded because nothing was
+counting.
+
+So recovery from a planet file works in this cluster as the manifest stands:
+copy the PBF into the volume, run the Job. What the number is good for is
+legibility — it tells a reader roughly what the volume was sized for — and it
+would matter on a StorageClass that honoured it.
+
+The practical constraint is the host disk. `/dev/md2` is 436 GB with 148 GB used
+at the time of writing, so a 94 GB PBF plus the 2.3 GB database fits with room to
+spare, but not indefinitely and not alongside another copy. Deleting the PBF
+afterwards is still the right move; it is a 94 GB file that is reproducible from
+a mirror.
 
 ### After bootstrap
 

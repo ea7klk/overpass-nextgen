@@ -73,7 +73,7 @@ Corrections that were not just status:
 | 02 | `tests.test_fetch` was named in the verification command and did not exist; `fetch.py` was only ever monkeypatched. Ten tests added. The three captured diffs were never stored as fixtures. |
 | 04 | An acceptance criterion said the cursor does not advance past an unresolved root, contradicting both the algorithm above it and the code. Criterion corrected. |
 | 05 | The daily sweep exists but nothing schedules it. Noted against the criterion. |
-| 06 | The PBF path no longer exists; `--force` was named in an error message but was not a real flag; a second run raised instead of exiting 0; the scratch-schema swap was not built; the Job's 5 GiB volume cannot hold a planet file. |
+| 06 | The PBF path no longer exists; `--force` was named in an error message but was not a real flag; a second run raised instead of exiting 0; the scratch-schema swap was not built. (The fifth finding — that the Job's 5 GiB volume cannot hold a planet file — was **wrong**: local-path volumes are host directories with no capacity enforcement. Corrected 2026-12-06.) |
 | 07 | "Two consumers post Overpass QL to `/api/interpreter`. Neither will be changed" — both changed. The traced consumer surface was rewritten from the deployed code. |
 | all | Verification commands said `python3 -m unittest`, which collected zero tests and exited 5. Changed to pytest. |
 

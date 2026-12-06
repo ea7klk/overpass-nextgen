@@ -2,33 +2,66 @@
 
 ## Bootstrap
 
-Run once. Measured at a few minutes end to end.
+This is the **recovery** path. It was run once, against a 94 GiB planet snapshot
+in December 2026; that snapshot has since been deleted. Everything below assumes
+you have obtained an extract — a planet file or a regional one — and that the
+worker is stopped.
+
+The database has to be empty, or you must pass `--force`. `--force` clears the
+seven data tables and reloads in one transaction; a failed run rolls back and
+leaves the previous dataset intact.
 
 ### Preconditions
 
 ```
-planet PBF at /srv/overpass-radio/planet/planet.osm.pbf
-  sequence 7399363, timestamp 2026-12-03T14:58:39Z, 94 GiB, no history
-an empty PostGIS database with schema.sql applied
-the old overpass-radio-replication CronJob SUSPENDED
+an extract with a replication sequence in its header
+  (a raw dump carries only a timestamp, and is refused)
+a PostGIS database with schema.sql applied — apply_schema does this on start
+the worker scaled to 0
 ```
 
 ### Procedure
 
 ```sh
-PBF=/srv/overpass-radio/planet/planet.osm.pbf
+PBF=/path/to/your/planet-or-region.osm.pbf
 
-# 1. extract the filtered subset, keeping referenced objects
-osmium tags-filter "$PBF" 'nwr/communication:amateur_radio*' \
-  -o /tmp/filtered.osm.pbf --progress --overwrite
-
-# 2. load into the schema (nodes -> ways -> way_node -> relations -> members)
-python3 -m overpass_nextgen.bootstrap --pbf "$PBF" --filtered /tmp/filtered.osm.pbf
-
-# 3. it writes replication_state = (7399363, 2026-12-03T14:58:39Z)
+python3 -m overpass_nextgen.bootstrap \
+  --database-url "$DATABASE_URL" \
+  --pbf "$PBF" \
+  --force            # omit only when the database is genuinely empty
 ```
 
-Then start the worker. It replays 7399364 → upstream head.
+The command filters the extract to `nwr/communication:amateur_radio*`, converts
+to XML, loads in dependency order (nodes → ways → way_node → relations →
+members), builds way geometry and relation centres, and writes
+`replication_state` from the extract's own header. Two `osmium` calls do the
+filtering and conversion; nothing needs to be pre-filtered by hand.
+
+A second run without `--force` exits 0 and reports `already_bootstrapped` rather
+than failing, so a Job re-applied by hand does not crashloop.
+
+### In the cluster
+
+`fleet/radio-overpass-next/bootstrap-job.yaml` is deliberately absent from
+`kustomization.yaml` — a routine `kubectl apply -k` must not recreate it. To use
+it, put the extract at `source.osm.pbf` in the `overpass-next-state` volume and
+apply the Job by name:
+
+```sh
+kubectl -n radio-overpass-next scale deploy/overpass-next-worker --replicas=0
+# copy the extract into the claim, e.g. from a helper pod
+kubectl apply -f fleet/radio-overpass-next/bootstrap-job.yaml
+kubectl -n radio-overpass-next scale deploy/overpass-next-worker --replicas=1
+```
+
+The claim requests 5 GiB and a planet file is 94 GB. **That is not a limit.**
+`local-path` provisions a directory on the node's root filesystem and the
+requested size is not enforced by any quota — measured 2026-12-06, a 1 GiB claim
+accepted a 2.0 GB file. The real constraint is free space on `/dev/md2`. Delete
+the extract afterwards.
+
+Then start the worker. It replays the diffs after the snapshot's sequence up to
+upstream head.
 
 ### Expected outcome
 
@@ -195,22 +228,28 @@ either limit.
 
 ### Disk pressure
 
-Steady state is ~1.2 GB plus the 94 GB PBF. Growth means something is wrong:
+Steady state is ~2.3 GB for the database and ~57 MB for replica state; there is
+no planet PBF any more. Growth means something is wrong:
 
-- PBF present — expected, it is kept by decision.
+- an extract left in `overpass-next-state` after a bootstrap — delete it, it is
+  tens of GB of something reproducible.
 - `osm_node` growing without bound — orphan collection is not running.
 - WAL growing — a long transaction is open.
+
+Requested volume sizes in the manifests are labels, not limits: `local-path` and
+`retained-local-path` are host directories with no quota, so a 20 GiB claim will
+happily hold more than 20 GiB. Watch `df` on `/dev/md2`, not the claim.
 
 ### Recovery
 
 Manual only, never scheduled.
 
-- **schema corrupt** → drop and re-bootstrap, then let the worker replay. The PBF
-  is kept precisely so this does not need a re-download.
+- **schema corrupt** → download an extract, `bootstrap --force`, then let the
+  worker replay. There is no local snapshot to fall back on, so this begins with
+  a download of tens of GB.
 - **cursor lost** → re-anchor from the diff you can prove was applied. Replaying
   is safe for create/modify; skipping is what loses data.
-- **PBF missing** → re-download the dump, advance it with `pyosmium-up-to-date`,
-  bootstrap.
+- **shim image bad** → re-pin the previous tag; see the runbook above.
 
 ## What must never be done
 
@@ -225,4 +264,5 @@ Manual only, never scheduled.
 | lower the 10-second request interval to "go faster" | it is the main mitigation for an already-unsanctioned use |
 | bypass `DatabaseLimiter` in a new caller (e.g. a script using `ApiClient` with its own limiter) | the floor is only global because the slot is shared; a private limiter halves it, which is how 0.3 s gaps got into the log |
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
-| delete the planet PBF before the soak completes | removes the only independent recovery source |
+| delete an extract while a bootstrap is still running | the Job reads it from the claim mid-run |
+| treat a PVC's requested size as a limit | `local-path` enforces nothing; watch `df` on `/dev/md2` |

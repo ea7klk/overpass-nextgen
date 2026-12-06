@@ -153,5 +153,6 @@ python3 -m radio_overpass_nextgen.status --json
   from rebuilding without the lz4 flag.
 - PBF: **was to be kept**; deleted on 2026-12-06 with the namespace. It was 94 GB
   and reproducible from a mirror, and the instance it was kept for no longer
-  exists. This is the decision with the longest tail: recovery now requires a
-  download, and the bootstrap Job can only take an extract that fits in 5 GiB.
+  exists. Recovery now requires a download — but the download is the only cost.
+  The bootstrap Job's 5 GiB claim does not restrict the file size: `local-path`
+  volumes are host directories with no quota, measured 2026-12-06 (06).

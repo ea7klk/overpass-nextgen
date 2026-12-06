@@ -658,26 +658,38 @@ indexed to **1,192 MB** in a few minutes, with the geometry pass at 12.6 s.
 **Why the PBF cannot be the resolver**: a full scan is 11–28 minutes
 (measurements §4). It is a bootstrap artifact.
 
-**PBF is kept.** Decision taken: it stays for recovery and periodic repair.
+**PBF was to be kept.** That decision was reversed on 2026-12-06 and the file
+deleted with the old namespace — see §10. Recovery now begins with a download;
+nothing in the design depended on the file being local.
 
 ## 10. Disk budget
 
 ```
-PostGIS database          1.19 GB    measured
-replica / state           <100 MB
-planet PBF                 94 GB      kept by decision
+PostGIS database          2.3 GB     measured 2026-12-06, after two days of enrichment
+replica / state            57 MB     measured
+planet PBF                  0        deleted 2026-12-06 (was 94 GB)
                           ────────
-total                     95 GB
+total                     2.4 GB
 ```
 
-Against 436 GB with 170 GB free. The PBF dominates, and that is a deliberate
-choice — it is the only independent recovery source.
+The PBF was 94 GB of the 95 GB this section used to budget for. It was deleted
+along with the old namespace, on the reasoning that it is reproducible from a
+mirror and that a recovery artifact nobody has tested is worth less than the disk
+it occupies. Re-downloading one is the first step of any re-bootstrap.
+
+**Capacity on these volumes is not enforced.** `local-path` and
+`retained-local-path` both provision a directory under
+`/var/lib/rancher/k3s/storage` on the node's root filesystem and write the
+requested size into the PV spec without any quota behind it. The only real limit
+is free space on `/dev/md2`. Sizing a claim is therefore documentation, not a
+constraint — true for this deployment's volumes and worth knowing before treating
+a `5Gi` claim as a 5 GiB budget.
 
 ## 11. Decisions taken
 
 | decision | value |
 | --- | --- |
-| planet PBF after bootstrap | **keep** |
+| planet PBF after bootstrap | **keep** → deleted 2026-12-06 (reversed) |
 | permanently unresolvable root | **hold indefinitely**, surface in status |
 | old rebuild CronJob | **remove after two weeks** of clean running |
 | storage engine | **PostGIS** + Overpass-conforming shim |

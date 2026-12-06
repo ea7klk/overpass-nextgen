@@ -140,10 +140,10 @@ filtered by centre instead of extent, and the bootstrap loader buffered all
 
 ## Bootstrap premise
 
-An existing planet PBF is available for the initial population:
+The database was populated from a planet snapshot:
 
 ```
-file        /srv/overpass-radio/planet/planet.osm.pbf
+file        /srv/overpass-radio/planet/planet.osm.pbf    (deleted 2026-12-06)
 size        100,357,531,085 bytes (94 GiB)
 sequence    7399363
 timestamp   2026-12-03T14:58:39Z
@@ -151,9 +151,14 @@ history     no
 generator   pyosmium-up-to-date/4.3.1
 ```
 
-Upstream at the time of writing was sequence 7400591, so bootstrap means
-replaying **1,228 minute diffs** (~20 h) on top of the snapshot. That is
-expected and is measured in `docs/operations.md`.
+That file is gone, deleted with the old Overpass namespace. Bootstrap is now the
+**recovery** path rather than a step already taken: it begins by downloading an
+extract, then replaying the diffs since it. In service the database is 2.3 GB and
+tracks upstream minute by minute.
+
+A snapshot only needs to fit on the node's disk, not within the PVC's requested
+size — `local-path` volumes are host directories and the claim is not a quota.
+`docs/operations.md` has the procedure.
 
 ## Policy
 

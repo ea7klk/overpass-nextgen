@@ -1,5 +1,12 @@
 # One-shot bootstrap. Deliberately NOT in kustomization.yaml: it must never be
 # created by a routine `kubectl apply -k`. Apply it by name, once.
+#
+# It reads /bootstrap/source.osm.pbf from the state claim. That claim requests
+# 5Gi and a planet PBF is 94 GB, which looks wrong and is not: local-path
+# volumes are directories on the node's root filesystem and the requested size
+# is not enforced by any quota. Measured 2026-12-06 — a 1Gi claim accepted a
+# 2.0 GB file. The real limit is free space on /dev/md2. Delete the extract
+# from the claim afterwards.
 apiVersion: batch/v1
 kind: Job
 metadata:

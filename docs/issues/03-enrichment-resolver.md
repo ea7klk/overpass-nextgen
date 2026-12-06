@@ -198,7 +198,7 @@ Built 2026-12-04, running since ingestion was switched on.
 
 `limiter.py` holds two implementations of the same contract. `SpacedLimiter` is
 the in-process version described above, reserve-inside-the-lock and no credit
-banking. `DBLimiter` is the one in service: it reserves the next slot by updating
+banking. `DatabaseLimiter` is the one in service: it reserves the next slot by updating
 the single `api_slot` row in one statement, so the floor holds across processes
 and across pod restarts. The in-process version exists because the database one
 needs a connection, and because a test that asserts the spacing property is

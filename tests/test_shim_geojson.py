@@ -157,5 +157,5 @@ def test_compresses(client, conn):
 
 def test_cors_headers_are_present(client):
     r = client.get("/api/geojson", params={"data": '[out:json];way(10);out geom;'},
-                   headers={"Origin": "https://pota.ea7klk.es"})
+                   headers={"Origin": "https://potamap.ea7klk.es"})
     assert r.headers.get("access-control-allow-origin") == "*"

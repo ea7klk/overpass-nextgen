@@ -10,6 +10,10 @@
 On `pota.ea7klk.es`, Germany shows several very large quadrilaterals. The same
 query on `potamap.ea7klk.es` (old Overpass) does not.
 
+> The `pota.` host was retired on 2026-12-06. It was a temporary second instance
+> deployed only to reproduce this; the report is kept as it was written. The fix
+> below shipped in 0.2.6 and applies to any deployment of the shim.
+
 ## Why it happens
 
 The offending shapes are **superroutes**: relations whose members are other

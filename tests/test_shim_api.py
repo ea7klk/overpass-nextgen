@@ -182,7 +182,7 @@ def test_status_endpoint(client):
 # browser discards the response: the page renders, the map stays empty, and
 # nothing server-side ever records an error. Overpass sends `*`; so must we.
 
-ORIGIN = "https://hrm.ea7klk.es"
+ORIGIN = "https://hamradiomap.ea7klk.es"
 
 
 def test_cors_header_on_get(client):

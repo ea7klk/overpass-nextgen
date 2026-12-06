@@ -50,7 +50,7 @@ jobs:
       - name: Wait for PostGIS
         run: |
           for i in $(seq 1 30); do
-            PGPASSWORD=nextgen psql -h 127.0.0.1 -U nextgen -d nextgen -c 'SELECT postgis_version()' && exit 0
+            PGPASSWORD=nextgen psql -h 127.0.0.1 -U nextgen -d nextgen_test -c 'SELECT postgis_version()' && exit 0
             sleep 2
           done
           echo "PostGIS did not become ready" >&2; exit 1

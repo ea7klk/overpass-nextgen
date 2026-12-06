@@ -110,7 +110,14 @@ Its manifests are in `fleet/potamap`; the image is pinned by digest and only
 `OVERPASS_URL` differs from the existing `potamap.ea7klk.es`. Matomo is disabled
 there so the second hostname does not count page views into the same site id.
 
-Two things in `fleet/potamap` are easy to get wrong. The popup lookup reads
+Three things in `fleet/potamap` are easy to get wrong. The map uses the canvas
+renderer with `tolerance: 12`, because Leaflet's SVG hit test is the stroke
+itself — with weight 4 a click more than 4px from a line does nothing, and a
+trail is a chain of short lines. Measured on a controlled polyline: SVG hits to
+4px, canvas with tolerance 12 to 16px. The same change replaces ~25,000 SVG
+`<path>` nodes with one canvas.
+
+The popup lookup reads
 relation tags from `reltags` — that is where osmtogeojson puts them, and reading
 `tags` binds no popup to anything drawn from a relation. And the image ships
 precompressed `app.js.gz` / `index.html.gz` alongside the plain files with nginx

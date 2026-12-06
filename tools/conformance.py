@@ -6,7 +6,7 @@ agreement with a reference implementation. This runs a corpus of queries against
 both and reports where they differ.
 
     python tools/conformance.py --shim http://127.0.0.1:8099 \
-                                --oracle https://overpass.ea7klk.es
+                                --oracle https://overpass-api.de/api/interpreter
 
 Exit status is the number of queries that did not agree. A query both refuse is
 not a disagreement; a query one refuses and the other answers is.

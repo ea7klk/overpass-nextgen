@@ -133,12 +133,16 @@ FeatureCollection would read as "no results" rather than "wrong endpoint".
 ## Measured agreement
 
 `tools/conformance.py` runs a corpus against this shim and a real Overpass
-instance and reports where they differ. Run it against the deployed pair:
+instance and reports where they differ:
 
 ```sh
 python tools/conformance.py --shim http://127.0.0.1:8099 \
-                            --oracle https://overpass.ea7klk.es
+                            --oracle https://overpass-api.de/api/interpreter
 ```
+
+The oracle has to be a full-planet instance; this shim cannot be one. The run
+below used the local instance that was retired on 2026-12-06, so re-running it
+now compares against a different dataset as well as a different implementation:
 
 Result at the time of writing: **5 of 14 queries byte-for-byte, 14 of 14
 explained**. Every difference falls into one of four classes:

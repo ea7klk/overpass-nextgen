@@ -61,6 +61,15 @@ spec:
               mountPath: /usr/share/nginx/html/index.html
               subPath: index.html
               readOnly: true
+            # nginx serves these in preference to the plain files above.
+            - name: appjs
+              mountPath: /usr/share/nginx/html/app.js.gz
+              subPath: app.js.gz
+              readOnly: true
+            - name: appjs
+              mountPath: /usr/share/nginx/html/index.html.gz
+              subPath: index.html.gz
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /

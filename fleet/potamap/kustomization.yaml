@@ -14,10 +14,16 @@ resources:
 # deployment's reference, so changing this file rolls the pods; a subPath mount
 # would otherwise keep serving the old copy until something else restarted them.
 configMapGenerator:
+  # Both the plain and the precompressed copy. The image ships app.js.gz and
+  # index.html.gz and nginx runs gzip_static, which serves the .gz to any client
+  # that sends Accept-Encoding: gzip -- every browser. Mounting only the plain
+  # file leaves the stale archive in place and the fix reaches nobody.
   - name: pota-map-appjs
     files:
       - app.js
+      - app.js.gz
       # Carries a ?v= on the app.js script tag. nginx serves app.js with
       # max-age=3600, so without it returning visitors keep the old file for an
       # hour after a fix.
       - index.html
+      - index.html.gz

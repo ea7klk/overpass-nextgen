@@ -101,3 +101,26 @@ def test_old_tags_shape_is_still_honoured():
 def test_reference_list_includes_relation_tags():
     fixture = _segment("DE-1016")
     assert _run(fixture, "getPotaReferencesFromFeature(feature)") == json.dumps(["DE-1016"])
+
+
+def test_precompressed_copies_match_the_plain_files():
+    """The image ships .gz siblings and nginx runs gzip_static.
+
+    nginx prefers app.js.gz / index.html.gz for any client sending
+    Accept-Encoding: gzip, which is every browser. Replacing only the plain file
+    leaves the stale archive in place: the fix is deployed, the pod serves the
+    new bytes on localhost, and the browser still gets the old code.
+    """
+    import gzip
+    root = APP.parent
+    for name in ("app.js", "index.html"):
+        plain = (root / name).read_bytes()
+        packed = (root / f"{name}.gz").read_bytes()
+        assert gzip.decompress(packed) == plain, f"{name}.gz does not match {name}"
+
+
+def test_deployment_mounts_the_precompressed_copies():
+    """The mount list must cover every file nginx could pick."""
+    deployment = (APP.parent / "deployment.yaml").read_text(encoding="utf-8")
+    for name in ("app.js", "app.js.gz", "index.html", "index.html.gz"):
+        assert f"subPath: {name}" in deployment, f"{name} is not mounted"

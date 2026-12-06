@@ -54,6 +54,12 @@ kubectl apply -f fleet/radio-overpass-next/bootstrap-job.yaml
 kubectl -n radio-overpass-next scale deploy/overpass-next-worker --replicas=1
 ```
 
+The Job does **not** pass `--force`, so against a non-empty database it exits 0
+having changed nothing. That is the right default — a wipe should be typed — but
+it means the procedure above is only correct for a genuinely empty database. For
+recovery, add `--force` to the Job's command list before creating it, and delete
+and recreate the Job if it already exists: a Job's pod template is immutable.
+
 The claim requests 5 GiB and a planet file is 94 GB. **That is not a limit.**
 `local-path` provisions a directory on the node's root filesystem and the
 requested size is not enforced by any quota — measured 2026-12-06, a 1 GiB claim

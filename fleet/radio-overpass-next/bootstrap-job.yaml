@@ -7,6 +7,13 @@
 # is not enforced by any quota. Measured 2026-12-06 — a 1Gi claim accepted a
 # 2.0 GB file. The real limit is free space on /dev/md2. Delete the extract
 # from the claim afterwards.
+#
+# This Job does NOT pass --force. Against a non-empty database it exits 0 having
+# changed nothing, which is deliberate: a wipe should be typed, not inherited
+# from a manifest applied by name. For recovery, add "--force" to the command
+# list below before creating the Job. A Job's pod template is immutable once it
+# exists, so afterwards the Job must be deleted and recreated rather than
+# patched.
 apiVersion: batch/v1
 kind: Job
 metadata:

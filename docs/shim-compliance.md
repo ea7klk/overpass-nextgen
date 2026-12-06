@@ -92,6 +92,38 @@ Member `role` is equally load-bearing. osmtogeojson assembles multipolygons from
 `outer`/`inner`; with empty roles a park boundary becomes a pile of unordered
 lines. The pipeline stored no roles at all until 0.2.3 — see below.
 
+## `/api/geojson`: the same query as a FeatureCollection
+
+Beside `/api/interpreter`, which keeps answering Overpass JSON. The GeoJSON
+endpoint takes the same `data` parameter, on GET or POST, and returns:
+
+```json
+{"type": "FeatureCollection", "generator": ..., "timestamp": ...,
+ "features": [{"type": "Feature",
+               "geometry": {"type": "Point|LineString|MultiLineString", ...},
+               "properties": {"type": "relation", "id": 62900, "tags": {...}}}]}
+```
+
+One feature per element: a relation's member ways are folded into a single
+MultiLineString rather than emitted separately. The drawing is the same, and it
+takes a country view from 74,346 features to 516.
+
+Why it exists: the Overpass JSON shape is a document format, not a rendering
+format. Converting it needs osmtogeojson, which is quadratic in relation member
+count -- it scans every way already seen, once per member, and says so
+(`// todo: this is slow :(`). Measured on the Germany view, 88,137 members:
+
+| | |
+|---|---|
+| Overpass JSON → parse + osmtogeojson | 113,552 ms |
+| GeoJSON → parse | **143 ms** |
+
+Payload is 47–65% smaller too, because GeoJSON carries one coordinate list per
+element instead of both `nodes` and `geometry`.
+
+`out count` is refused with a 400 pointing at `/api/interpreter`: an empty
+FeatureCollection would read as "no results" rather than "wrong endpoint".
+
 ## Measured agreement
 
 `tools/conformance.py` runs a corpus against this shim and a real Overpass

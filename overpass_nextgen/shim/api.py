@@ -27,6 +27,7 @@ from ..inventory import database_report, queue_report
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
 from . import dashboard, pages
 from .compression import MIN_SIZE, choose_encoding, compress
+from .geojson import dumps as geojson_dumps, to_geojson
 from .ql import Out, QueryError, Recurse, Select, SetRef, Union, parse
 from .serialise import count_json, count_xml, run as run_program, to_json, to_xml
 
@@ -258,6 +259,64 @@ def create_app(database_url: str) -> FastAPI:
         if result.count:
             return JSONResponse(count_json(result.counts, timestamp))
         return JSONResponse(to_json(result.elements, timestamp, result.modes))
+
+    async def geojson(request: Request):
+        """The same query, answered as a GeoJSON FeatureCollection.
+
+        A rendering format rather than a document format: the client hands it
+        straight to Leaflet. The Overpass JSON shape has to be converted first,
+        and the converter both maps use is quadratic in relation member count --
+        113 s for the Germany view, against 143 ms to parse the equivalent
+        GeoJSON. See geojson.py.
+        """
+        data = request.query_params.get("data")
+        if not data:
+            form = await request.form()
+            data = form.get("data")
+        if not data:
+            return JSONResponse({"remark": "missing 'data' parameter"}, status_code=400)
+        try:
+            program = parse(data)
+        except QueryError as exc:
+            return JSONResponse({"remark": f"parse error: {exc}"}, status_code=400)
+
+        if any(isinstance(st, Out) and "count" in st.modes for st in program.statements):
+            # There is nothing to draw in a count. Saying so is better than
+            # returning an empty FeatureCollection that looks like "no results".
+            return JSONResponse(
+                {"remark": "out count has no geometry; ask /api/interpreter for counts"},
+                status_code=400)
+
+        area_error = _check_area(program)
+        if area_error:
+            return JSONResponse({"remark": area_error}, status_code=400)
+
+        def work():
+            with connect() as conn:
+                state = get_state(conn)
+                timestamp = state[1].strftime("%Y-%m-%dT%H:%M:%SZ") if state else ""
+                return timestamp, run_program(conn, program)
+
+        try:
+            timestamp, result = await run_in_threadpool(work)
+        except psycopg.Error as exc:
+            return JSONResponse(
+                {"remark": f"database error: {type(exc).__name__}"}, status_code=503
+            )
+
+        # A query with no `out` statement produces no geometry; still answer with
+        # a valid, empty collection rather than an error.
+        collection = to_geojson(result.elements, result.modes or ("geom",), timestamp)
+        return Response(geojson_dumps(collection),
+                        media_type="application/geo+json")
+
+    @app.get("/api/geojson")
+    async def geojson_get(request: Request):
+        return await geojson(request)
+
+    @app.post("/api/geojson")
+    async def geojson_post(request: Request):
+        return await geojson(request)
 
     @app.get("/api/interpreter")
     async def interpret_get(request: Request):

@@ -44,7 +44,8 @@ function getPotaOfficialName(value) {
     return names.join(' / ');
 }
 
-// osmtogeojson puts a containing relation's tags in `reltags`, not `tags`.
+// Relation tags may arrive under `reltags` (osmtogeojson's old shape) or
+// `tags`; the GeoJSON endpoint puts a feature's own tags on the feature.
 // Reading only `tags` means a feature whose park comes from a relation -- every
 // segment of a superroute, which is drawn as its member ways -- finds nothing and
 // gets no popup. `tags` is still checked because that is where a directly tagged
@@ -278,7 +279,7 @@ class OSM4Leaflet extends L.Layer {
         const [osmResult, catalogueResult] = results;
         let osmReferences = new Set();
         let osmError = null;
-        if (shouldLoadMapped && osmResult.status === 'fulfilled' && osmResult.value && Array.isArray(osmResult.value.elements)) {
+        if (shouldLoadMapped && osmResult.status === 'fulfilled' && osmResult.value && Array.isArray(osmResult.value.features)) {
             osmReferences = collectPotaRefsFromResponse(osmResult.value);
             if (osmReferences.size > 0) {
                 const [namesResult, statusResult] = await Promise.allSettled([
@@ -324,11 +325,7 @@ class OSM4Leaflet extends L.Layer {
     }
 
     async fetchPOTAData(query) {
-        // Fallback is the shim, not the old instance. config.js supplies this value,
-        // so the fallback only applies when config.js is missing or unreadable --
-        // and in that case querying the old Overpass would quietly serve a
-        // different dataset instead of failing visibly.
-        const overpassUrl = window.OVERPASS_URL || 'https://overpass-next.ea7klk.es/api/interpreter';
+        const overpassUrl = geojsonEndpoint();
         const url = `${overpassUrl}?data=${encodeURIComponent(query)}`;
         
         try {
@@ -465,12 +462,15 @@ class OSM4Leaflet extends L.Layer {
     }
 
     addData(osmData) {
-        if (!osmData || !osmData.elements) {
+        if (!osmData || !Array.isArray(osmData.features)) {
             console.log('No POTA data to display');
             return;
         }
 
-        const geojson = osmtogeojson(osmData);
+        // The shim answers GeoJSON directly. osmtogeojson is quadratic in
+        // relation member count -- 113 s for a country view, against 143 ms to
+        // parse the equivalent GeoJSON -- so it is not run at all here.
+        const geojson = osmData;
         this.baseLayer.clearLayers();
         this.markerLayer.clearLayers();
         
@@ -624,11 +624,19 @@ class OSM4Leaflet extends L.Layer {
 
 function collectPotaRefsFromResponse(osmData) {
     const references = new Set();
-    (osmData.elements || []).forEach(element => {
-        const value = element.tags && element.tags['communication:amateur_radio:pota'];
-        splitPotaReferences(value).forEach(reference => references.add(reference));
+    (osmData.features || []).forEach(feature => {
+        const tags = feature.properties && feature.properties.tags;
+        splitPotaReferences(tags && tags['communication:amateur_radio:pota'])
+            .forEach(reference => references.add(reference));
     });
     return references;
+}
+
+// The GeoJSON endpoint sits beside the interpreter on the same host, so one
+// config value is enough: the map is never pointed at two different servers.
+function geojsonEndpoint() {
+    const base = window.OVERPASS_URL || 'https://overpass-next.ea7klk.es/api/interpreter';
+    return String(base).replace(/\/interpreter\/?$/, '/geojson');
 }
 
 function escapeHtml(value) {

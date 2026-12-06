@@ -165,6 +165,48 @@
     return `[out:json][timeout:25];\n(\n${union}\n);\n${output};`;
   }
 
+  // The GeoJSON endpoint sits beside the interpreter on the same host, so one
+  // config value is enough and the map is never pointed at two servers.
+  function geojsonUrl() {
+    const base = (config && config.overpassUrl) || 'https://overpass-next.ea7klk.es/api/interpreter';
+    return String(base).replace(/\/interpreter\/?$/, '/geojson');
+  }
+
+  // The shim answers a FeatureCollection; the marker code works on elements.
+  // This is the whole adapter: geometry for `out center` is a Point, and the
+  // tags are already on the feature.
+  function featureToElement(feature) {
+    const props = feature.properties || {};
+    const geometry = feature.geometry || {};
+    const element = { type: props.type, id: props.id, tags: props.tags || {} };
+    if (geometry.type === 'Point' && Array.isArray(geometry.coordinates)) {
+      element.lon = geometry.coordinates[0];
+      element.lat = geometry.coordinates[1];
+    } else if (props.bounds) {
+      element.bounds = props.bounds;
+      element.center = {
+        lat: (props.bounds.minlat + props.bounds.maxlat) / 2,
+        lon: (props.bounds.minlon + props.bounds.maxlon) / 2,
+      };
+    }
+    return element;
+  }
+
+  async function fetchGeojson(query, signal) {
+    const response = await fetch(geojsonUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', Accept: 'application/geo+json' },
+      body: `data=${encodeURIComponent(query)}`,
+      signal,
+    });
+    if (!response.ok) {
+      const error = new Error(`Overpass returned HTTP ${response.status}.`);
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  }
+
   function bboxAreaKm2(bounds) {
     const height = 111.32 * Math.abs(bounds.getNorth() - bounds.getSouth());
     const midLat = (bounds.getNorth() + bounds.getSouth()) / 2;
@@ -342,11 +384,12 @@
         lastShownKeys = signature;
       }
       setStatus(`Loading ${count.toLocaleString()} resources…`, 'loading');
-      const data = await overpass(buildQuery(keys, bounds, 'out center tags'), signal);
+      const data = await fetchGeojson(buildQuery(keys, bounds, 'out center tags'), signal);
       if (sequence !== requestSequence) return;
-      if (!Array.isArray(data.elements)) throw new Error('Overpass returned an unreadable data response.');
-      addObjects(data.elements);
-      setStatus(`${data.elements.length.toLocaleString()} resources shown`, 'ready');
+      if (!Array.isArray(data.features)) throw new Error('Overpass returned an unreadable data response.');
+      const elements = data.features.map(featureToElement);
+      addObjects(elements);
+      setStatus(`${elements.length.toLocaleString()} resources shown`, 'ready');
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== requestSequence) return;
       console.error('Ham Radio Map query failed:', error);

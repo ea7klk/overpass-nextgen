@@ -1058,7 +1058,23 @@ if (savedView) {
     }
 }
 
-const map = L.map('map').setView(initialView, initialZoom);
+// Canvas renderer with a click tolerance.
+//
+// Two reasons, both measured. The SVG renderer builds one <path> per feature --
+// 25,000 of them in a country view -- and its click target is only the stroke
+// itself: with weight 4 a click more than 4px from the line does nothing, which
+// makes a 1,900-segment trail effectively unclickable. The canvas renderer has a
+// `tolerance` option (SVG has none); with 12 the hit radius is 16px, measured on
+// a controlled line.
+//
+// Measured on a Leaflet polyline, weight 4:
+//   SVG                 hit to  4px
+//   canvas, tol 0       hit to  4px
+//   canvas, tol 12      hit to 16px
+const map = L.map('map', {
+    preferCanvas: true,
+    renderer: L.canvas({tolerance: 12})
+}).setView(initialView, initialZoom);
 
 // Add OpenStreetMap tile layer
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {

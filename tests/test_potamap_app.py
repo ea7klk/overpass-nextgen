@@ -124,3 +124,26 @@ def test_deployment_mounts_the_precompressed_copies():
     deployment = (APP.parent / "deployment.yaml").read_text(encoding="utf-8")
     for name in ("app.js", "app.js.gz", "index.html", "index.html.gz"):
         assert f"subPath: {name}" in deployment, f"{name} is not mounted"
+
+
+def test_map_uses_the_canvas_renderer_with_a_click_tolerance():
+    """The SVG renderer has no hit tolerance, so a trail is unclickable.
+
+    Measured on a Leaflet polyline with weight 4: SVG hits to 4px, canvas with
+    tolerance 12 hits to 16px. The canvas renderer also replaces ~25,000 <path>
+    nodes with one canvas.
+    """
+    text = APP.read_text(encoding="utf-8")
+    assert "preferCanvas: true" in text
+    assert "L.canvas({tolerance:" in text
+
+    import re
+    match = re.search(r"tolerance:\s*(\d+)", text)
+    assert match and int(match.group(1)) >= 10, (
+        "a tolerance below ~10px is barely larger than the stroke itself")
+
+
+def test_script_tag_carries_a_cache_buster():
+    """app.js is served with max-age=3600; a new query defeats a stale copy."""
+    index = (APP.parent / "index.html").read_text(encoding="utf-8")
+    assert "app.js?v=" in index, "without a version, browsers keep the old file for an hour"

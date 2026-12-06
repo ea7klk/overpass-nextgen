@@ -5,3 +5,4 @@ lxml==6.1.0
 python-multipart==0.0.20
 opentelemetry-api==1.45.3
 psycopg-pool==3.2.7
+brotli==1.2.1

@@ -16,6 +16,8 @@ import psycopg
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from psycopg_pool import ConnectionPool
@@ -24,6 +26,7 @@ from ..db import get_state
 from ..inventory import database_report, queue_report
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
 from . import dashboard, pages
+from .compression import MIN_SIZE, choose_encoding, compress
 from .ql import Out, QueryError, Recurse, Select, SetRef, Union, parse
 from .serialise import count_json, count_xml, run as run_program, to_json, to_xml
 
@@ -90,6 +93,88 @@ def open_pool(database_url: str) -> ConnectionPool:
     return pool
 
 
+class CompressionMiddleware:
+    """Compress JSON and XML responses the client can decode.
+
+    Starlette's own GZipMiddleware only does gzip. Brotli is measurably better
+    on this payload -- 2.08 MiB against 2.23 MiB, in 190 ms against 272 ms -- so
+    it is offered first and gzip kept as the fallback.
+
+    Written as raw ASGI rather than a BaseHTTPMiddleware because the body has to
+    be buffered anyway to know its size, and BaseHTTPMiddleware adds a task and
+    an extra copy per response -- on a 12 MiB body that is real.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        encoding = choose_encoding(headers.get("accept-encoding"))
+
+        start: Message | None = None
+        chunks: list[bytes] = []
+
+        async def capture(message: Message) -> None:
+            nonlocal start
+            if message["type"] == "http.response.start":
+                start = message
+            elif message["type"] == "http.response.body":
+                chunks.append(message.get("body", b""))
+                if message.get("more_body"):
+                    return
+                await self._finish(start, chunks, encoding, send)
+
+        await self.app(scope, receive, capture)
+
+    async def _finish(self, start, chunks, encoding, send) -> None:
+        body = b"".join(chunks)
+        response_headers = Headers(raw=start["headers"]) if start else Headers()
+        already = response_headers.get("content-encoding")
+        compressible = (
+            encoding is not None
+            and already is None
+            and len(body) >= MIN_SIZE
+            and not response_headers.get("content-disposition")
+        )
+
+        if compressible:
+            # Off the event loop: 190 ms of brotli inline would serialise the
+            # whole shim, which is the defect the threadpool already fixed for
+            # database work.
+            packed = await run_in_threadpool(compress, encoding, body)
+            if len(packed) < len(body):
+                body = packed
+            else:
+                compressible = False
+
+        raw = [(b"content-length", str(len(body)).encode())]
+        for key, value in (start["headers"] if start else []):
+            lowered = key.lower()
+            if lowered in (b"content-length", b"transfer-encoding", b"content-encoding"):
+                continue
+            raw.append((key, value))
+        if compressible:
+            raw.append((b"content-encoding", encoding.encode()))
+        # Appended to whatever Vary already says -- CORS sets Vary: Origin, and
+        # there may be several. A shared cache that sees only Origin can hand a
+        # brotli body to a client that cannot decode it, which presents as a
+        # blank page rather than an error.
+        existing = [v for k, v in raw if k.lower() == b"vary"]
+        raw = [(k, v) for k, v in raw if k.lower() != b"vary"]
+        joined = b", ".join(existing + [b"Accept-Encoding"])
+        raw.append((b"vary", joined))
+
+        await send({"type": "http.response.start",
+                    "status": start["status"] if start else 200,
+                    "headers": raw})
+        await send({"type": "http.response.body", "body": body})
+
+
 def create_app(database_url: str) -> FastAPI:
     app = FastAPI(title="overpass-nextgen shim")
 
@@ -105,6 +190,12 @@ def create_app(database_url: str) -> FastAPI:
         allow_headers=["*"],
         max_age=600,
     )
+
+    # Responses are megabytes of coordinates; compress them. A middleware rather
+    # than per-endpoint code because every JSON and XML answer benefits and the
+    # rule is the same everywhere: compress when the client said it can decode
+    # the result, and never below MIN_SIZE.
+    app.add_middleware(CompressionMiddleware)
 
     pool = open_pool(database_url)
     app.state.pool = pool

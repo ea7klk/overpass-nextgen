@@ -110,6 +110,14 @@ Its manifests are in `fleet/potamap`; the image is pinned by digest and only
 `OVERPASS_URL` differs from the existing `potamap.ea7klk.es`. Matomo is disabled
 there so the second hostname does not count page views into the same site id.
 
+Two things in `fleet/potamap` are easy to get wrong. The popup lookup reads
+relation tags from `reltags` — that is where osmtogeojson puts them, and reading
+`tags` binds no popup to anything drawn from a relation. And the image ships
+precompressed `app.js.gz` / `index.html.gz` alongside the plain files with nginx
+`gzip_static on`, so **both** must be mounted: replacing only the plain file
+deploys a fix that no browser ever receives. A test decompresses the archives and
+compares them against the plain files.
+
 This one is a stricter test than the hrm map: potamap requests `out geom` and
 runs the result through osmtogeojson, which needs member geometry and member
 roles to assemble park boundaries. Verified against the old instance by

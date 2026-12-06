@@ -77,6 +77,29 @@ def _viewport(program: Program) -> tuple[float, float, float, float] | None:
     return program.bbox
 
 
+def select_ids(conn, program: Program) -> tuple[tuple[str, ...], Set, tuple | None]:
+    """Run the query's statements, returning (out modes, id set, viewport).
+
+    Geometry is not touched. The GeoJSON path needs the ids and nothing else:
+    PostGIS assembles the geometry itself (see geojson.py), which avoids the
+    per-way round trip through Python that the interpreter path needs.
+    """
+    current: Set = _empty()
+    named: dict[str, Set] = {}
+    pending: list[tuple[Out, Set]] = []
+    for statement in program.statements:
+        current = _step(conn, statement, current, named, program.bbox, pending)
+
+    modes: tuple[str, ...] = ()
+    merged = _empty()
+    for out, ids in pending:
+        if "count" in out.modes:
+            continue
+        modes = out.modes
+        _merge(merged, ids)
+    return modes, merged, _viewport(program)
+
+
 def run(conn, program: Program) -> Result:
     """Evaluate every statement; produce what the out statements emit."""
     current: Set = _empty()

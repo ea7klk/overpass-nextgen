@@ -27,9 +27,10 @@ from ..inventory import database_report, queue_report
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
 from . import dashboard, pages
 from .compression import MIN_SIZE, choose_encoding, compress
-from .geojson import dumps as geojson_dumps, to_geojson
+from .geojson import build as build_geojson
 from .ql import Out, QueryError, Recurse, Select, SetRef, Union, parse
-from .serialise import count_json, count_xml, run as run_program, to_json, to_xml
+from .serialise import (count_json, count_xml, run as run_program, select_ids,
+                        to_json, to_xml)
 
 COPYRIGHT = (
     "The data included in this document is from www.openstreetmap.org. "
@@ -295,20 +296,16 @@ def create_app(database_url: str) -> FastAPI:
             with connect() as conn:
                 state = get_state(conn)
                 timestamp = state[1].strftime("%Y-%m-%dT%H:%M:%SZ") if state else ""
-                return timestamp, run_program(conn, program)
+                modes, ids, extent = select_ids(conn, program)
+                return timestamp, build_geojson(conn, ids, modes or ("geom",), extent, timestamp)
 
         try:
-            timestamp, result = await run_in_threadpool(work)
+            timestamp, body = await run_in_threadpool(work)
         except psycopg.Error as exc:
             return JSONResponse(
                 {"remark": f"database error: {type(exc).__name__}"}, status_code=503
             )
-
-        # A query with no `out` statement produces no geometry; still answer with
-        # a valid, empty collection rather than an error.
-        collection = to_geojson(result.elements, result.modes or ("geom",), timestamp)
-        return Response(geojson_dumps(collection),
-                        media_type="application/geo+json")
+        return Response(body, media_type="application/geo+json")
 
     @app.get("/api/geojson")
     async def geojson_get(request: Request):

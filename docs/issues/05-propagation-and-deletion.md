@@ -1,6 +1,6 @@
 # 05 — Propagation, demotion, and dependency collection
 
-- Status: proposed
+- Status: **done** — implemented, in service since 2026-12-06
 - Blocked by: 04
 - Blocks: 08
 - Risk: **high** — collecting too little leaks; collecting too much destroys data
@@ -170,13 +170,26 @@ the evidence.
 - `retained` objects are never collected, even when unreferenced.
 - The collection runs in the same transaction as the triggering change.
 - After a week of operation the daily sweep returns zero on all four checks.
+
+  *Partly met, 2026-12-06. The sweep exists — `collect.sweep()` reports
+  `dangling_node_refs`, `dangling_relation_members` and two more counts, and
+  `status.py` treats any non-zero as a failure with a non-zero exit. What does
+  not exist is anything that runs it daily: there is no CronJob, so the "daily"
+  in this criterion is currently a person remembering. The elapsed-time half of
+  the criterion is also unproven — the service has been ingesting for two days,
+  not a week.*
 - Propagation re-emits a way whose node moved, and its stored position changes.
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
-python3 -m unittest tests.test_propagation tests.test_collection -v
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests/test_collect.py -v
+python3 -m pytest tests -q
 ```
 
 Include the two leak regressions explicitly:
@@ -185,6 +198,31 @@ Include the two leak regressions explicitly:
    and no `way_node` rows remain;
 2. nested relations three deep; delete the top; assert a fixed point in ≤ depth
    rounds.
+
+## Work done
+
+Built 2026-12-04, in service since 2026-12-06.
+
+`collect.py` walks relation members down through ways to nodes, collecting any
+object that is not retained and no longer referenced by anything. It runs to a
+fixed point, so deleting a relation that contains a relation collects the nested
+one and then its ways. It is called from the writer inside the same transaction
+as the change that triggered it.
+
+The candidate narrowing matters at this scale: collection is given the set of
+objects the diff could have orphaned, not the whole table, so a minutely update
+does not scan 6.6M rows. `test_incremental_collect_only_touches_candidates`
+pins that, and `test_incremental_collect_keeps_shared_candidates` pins that
+narrowing does not collect something still referenced.
+
+Verified by `tests/test_collect.py`, 10 tests: nested relation cascade, a shared
+way surviving while any root references it, zero orphaned edge rows after a
+delete, a retained object never collected even when unreferenced, and the sweep
+reporting dangling references when they are deliberately introduced.
+
+Propagation is verified from the other end in `tests/test_writer.py`:
+`test_moved_node_updates_parent_way_geometry` asserts the stored geometry of a
+parent way changes when one of its nodes moves.
 
 ## Out of scope
 

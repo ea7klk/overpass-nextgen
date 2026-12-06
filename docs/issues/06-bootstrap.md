@@ -1,6 +1,6 @@
 # 06 — Bootstrap from the planet PBF
 
-- Status: proposed
+- Status: **done** — implemented, used once, in service since 2026-12-06
 - Blocked by: 04
 - Blocks: 08
 - Risk: medium — a wrong baseline makes every later diff apply to the wrong state
@@ -8,7 +8,7 @@
 
 ## Why
 
-The pipeline needs a starting state, and it exists:
+The pipeline needs a starting state.
 
 ```
 /srv/overpass-radio/planet/planet.osm.pbf
@@ -18,6 +18,17 @@ The pipeline needs a starting state, and it exists:
 
 This has been loaded once already, by hand, to measure the schema. The numbers
 below are from that run, not estimates.
+
+**That file no longer exists.** It was deleted on 2026-12-06 with the
+`overpass-radio` namespace, on the decision to decommission the old stack
+immediately rather than after a soak (08). Bootstrap is therefore the *recovery*
+path rather than a step that has already happened: there is no local extract to
+re-run it from, and getting one means downloading a planet or a regional extract
+again.
+
+The numbers below are the state at bootstrap time. The live database has since
+grown to 2,266 MB and 6,671,578 objects, because enrichment has been adding
+dependency objects the original extract did not contain.
 
 ## What to build
 
@@ -78,6 +89,39 @@ runtime path resolves.
 - Import into a scratch schema, then swap with `ALTER SCHEMA ... RENAME` in one
   transaction — a failed run must not leave a half-populated system of record.
 
+*Reality, 2026-12-06. The first two now hold; the third does not.*
+
+`--force` did not exist. `bootstrap()` refused a non-empty database with the
+message "use --force to rebuild", and the argument parser had no such flag, so
+the refusal named a way out that was not there. A second run did not exit 0
+either — it raised `BootstrapError` and produced a traceback.
+
+Both were fixed on 2026-12-06, because this is the only recovery path the system
+has and a recovery path that cannot be invoked is not one. `--force` is now a
+real flag that clears the seven data tables and reloads. A run without it
+returns `{"already_bootstrapped": true, ...}` and exits 0, so a Job re-applied by
+hand does not crashloop. The emptiness check also moved **before** the extract:
+on a planet-sized PBF the filter-and-convert step takes minutes, and spending
+them to discover there is nothing to load is the opposite of what an operator
+wants during an incident. Two tests pin both behaviours.
+
+The scratch-schema swap was not built. The load runs as delete-then-insert in a
+single transaction, which gives the same guarantee by a different mechanism: a
+failed run rolls back and leaves the previous dataset intact. A schema swap would
+be better because it does not hold locks on the live tables while loading, and
+because readers would see the old data until the rename — that remains worth
+doing if bootstrap ever has to run against a live system rather than one with the
+worker stopped.
+
+### The Job cannot carry a planet PBF
+
+`fleet/radio-overpass-next/bootstrap-job.yaml` mounts `overpass-next-state` (5
+GiB) at `/bootstrap` and passes `/bootstrap/source.osm.pbf`. A planet PBF is
+94 GB. As configured, the Job can only bootstrap from an extract that fits in
+5 GiB — which is enough for a regional file and nowhere near enough for what the
+document above describes. Recovery from a planet file would need a larger volume
+or a streaming source, and that is a change to the manifest, not to the code.
+
 ### After bootstrap
 
 Replay S+1 .. upstream head through the normal pipeline (04). At the time of
@@ -98,15 +142,37 @@ writing the gap was ~1,228 diffs, taking 10–20 minutes, dominated by download.
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
-python3 -m unittest tests.test_bootstrap -v
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests/test_bootstrap.py -v
+python3 -m pytest tests -q
 
 psql "$DATABASE_URL" -c "SELECT count(*) FROM osm_way WHERE retained AND geom IS NULL;"   -- expect 0
 psql "$DATABASE_URL" -c "SELECT count(*) FROM osm_way WHERE geom IS NOT NULL AND ST_NPoints(geom) <> node_count;"  -- expect 0
 psql "$DATABASE_URL" -c "SELECT sequence, timestamp FROM replication_state;"
 psql "$DATABASE_URL" -c "SELECT pg_size_pretty(pg_database_size(current_database()));"
 ```
+
+## Work done
+
+Built 2026-12-04, run against the 94 GB planet extract, in service since
+2026-12-06.
+
+`bootstrap.py` reads the PBF header through `osmium fileinfo` and **refuses a
+file with no replication sequence** — a raw dump carries only a timestamp, and
+starting from an unknown position skips diffs silently. It then filters with
+`osmium tags-filter 'nwr/<prefix>*'`, converts to XML, and streams into the
+schema in dependency order with COPY batches, rebuilding way geometry and
+relation centres at the end before setting `replication_state`.
+
+Verified by `tests/test_bootstrap.py`: a PBF without a sequence is refused, a PBF
+with one is parsed, `load_xml` populates the schema and honours delete elements,
+and — added 2026-12-06 — a second run reports rather than fails, and `--force`
+clears and reloads.
 
 ## Out of scope
 

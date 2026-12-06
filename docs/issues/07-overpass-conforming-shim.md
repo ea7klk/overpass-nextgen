@@ -1,6 +1,6 @@
 # 07 — Overpass-conforming query shim
 
-- Status: proposed
+- Status: **done** — implemented, in service since 2026-12-06
 - Blocked by: 01
 - Blocks: 08
 - Risk: **high** — it is the entire public contract; a mismatch blanks the map
@@ -8,27 +8,60 @@
 
 ## Why
 
-Two consumers post Overpass QL to `/api/interpreter`. Neither will be changed.
-The shim must answer them from PostGIS, matching Overpass's JSON envelope
-exactly — `hamradiomap` asserts `Array.isArray(data.elements)` and parses a count
-out of an `elements[0].tags`.
+Two consumers post Overpass QL. Both **have** been changed since this was
+written: as of 2026-12-06 they read `/api/geojson`, which the shim answers as a
+FeatureCollection, because converting Overpass JSON in the browser was the entire
+cost of loading the map.
+
+The shim still has to answer `/api/interpreter`, and still has to match
+Overpass's JSON envelope exactly on it — `out count` is the last query that
+depends on that shape, and `pota-api` reads `elements[]` directly.
 
 ## The actual surface
 
-Traced from the deployed consumers, not from documentation.
+Traced from the deployed consumers, not from documentation. **Re-traced
+2026-12-06**; the section below was written before the maps moved to GeoJSON and
+was stale in three ways — `pota-api`'s query, `hamradiomap`'s use of
+`/api/interpreter`, and the claim that nothing outside the traced grammar would
+be needed.
 
-`hamradiomap` (`hamradiomap-settings` configmap) sends:
+`hamradiomap` sends two queries per view, to two endpoints:
 
 ```
-[out:json][timeout:25];
-(
-  nwr["communication:amateur_radio:pota"](south,west,north,east);
-  ...one line per selected key, 11 keys...
-);
-out count;          then          out center tags;
+POST /api/interpreter    [out:json][timeout:25];
+                         (
+                           nwr["communication:amateur_radio:pota"](s,w,n,e);
+                           ...one line per selected key, 11 keys...
+                         );
+                         out count;
+
+POST /api/geojson        ...the same union...
+                         out center tags;
 ```
 
-`pota-api` (Fusio adapter) sends `node(s,w,n,e); out 3;`.
+The count is a size guard: it decides whether the view is too large to fetch.
+It stays on the interpreter because a count has no geometry, and `/api/geojson`
+refuses it with 400 rather than return an empty collection that would read as
+"no results". Everything the map draws comes from `/api/geojson`.
+
+`potamap` sends one query to one endpoint:
+
+```
+GET /api/geojson    [out:json][timeout:60];
+                    nwr["communication:amateur_radio:pota"](s,w,n,e);
+                    out geom;
+```
+
+`pota-api` builds its OSM reference index from the tag alone, with no bbox and
+no geometry — corrected here, it used to be documented as
+`node(s,w,n,e); out 3;`, which is not what the deployed adapter sends:
+
+```
+POST /api/interpreter    [out:json][timeout:180];
+                         nwr["communication:amateur_radio:pota"];
+                         out tags;
+```
+
 
 ### Grammar to support
 
@@ -115,9 +148,14 @@ Overpass-style error rather than exhausting memory.
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
-python3 -m unittest tests.test_shim_parser tests.test_shim_api -v
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests/test_shim_ql.py tests/test_shim_api.py -v
+python3 -m pytest tests -q
 ```
 
 Capture golden fixtures from the live Overpass **before** cutover:
@@ -132,6 +170,39 @@ curl -s -G https://overpass.ea7klk.es/api/interpreter --data-urlencode \
 Diff the shim's output against these. Note the live service currently returns
 `"timestamp_osm_base": ""`; the shim should return a real value, which is an
 improvement and not a compatibility risk.
+
+## Work done
+
+Built 2026-12-04, in service since 2026-12-06.
+
+`ql.py` is a tokenizer and recursive-descent parser, not a list of matched
+examples — the previous version rejected anything it had not been shown, which is
+why it is described here as "large". `evaluate.py` turns the parse tree into set
+operations over the schema, `serialise.py` emits the Overpass JSON and XML
+envelopes, `api.py` is the HTTP surface, and `geojson.py` is the second rendering.
+
+Verified by 113 tests across the shim: 20 in `tests/test_shim_api.py`, 26 in
+`test_shim_ql.py`, 40 in `test_shim_eval.py`, 13 in `test_shim_geojson.py`, 10 in
+`test_shim_compression.py` and 4 in `test_shim_concurrency.py`. Plus a load test
+at 10, 50 and 100 concurrent users.
+
+`docs/shim-compliance.md` records what is refused and why, and the measured
+agreement with a real Overpass instance: 5 of 14 queries byte-for-byte and 14 of
+14 explained. The claim that document makes is deliberately narrow — the shim
+implements the language correctly **over the data it holds** — and this section
+should not be read as claiming more than that.
+
+### `/api/geojson`, added after this issue was written
+
+Not in the original surface. It exists because the conversion both maps ran
+client-side, `osmtogeojson`, is quadratic in relation member count: measured
+113 s for a country view, against 143 ms to parse the same data as GeoJSON. The
+endpoint returns one feature per element, assembled in PostGIS with `ST_Collect`
+and `ST_AsGeoJSON`, with geometry simplified against the viewport.
+
+It is held to the same standard: it answers the same `data` parameter, refuses
+what it cannot answer with an explicit remark rather than an empty result, and
+has its own tests including CORS and compression (brotli, with gzip fallback).
 
 ## Out of scope
 

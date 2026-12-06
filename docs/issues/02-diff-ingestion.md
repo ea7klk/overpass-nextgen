@@ -1,6 +1,6 @@
 # 02 — Diff ingestion and root extraction
 
-- Status: proposed
+- Status: **done** — implemented, in service since 2026-12-06
 - Blocked by: 01
 - Blocks: 04
 - Risk: low
@@ -81,14 +81,62 @@ it here and mark it.
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
-python3 -m unittest tests.test_parse tests.test_fetch -v
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests/test_parse.py tests/test_fetch.py -v
+python3 -m pytest tests -q
 ```
 
 Use captured real diffs as fixtures. Three are known to contain radio edits:
 sequences **7397922** (way, 9 refs), **7398871** (way, 28 refs, all local),
 **7397816** (relation, 15 way members). Store them under `tests/fixtures/`.
+
+## Work done
+
+Built 2026-12-04, in service since 2026-12-06.
+
+`fetch.py` has `fetch_state`, `fetch_diff`, `latest_sequence` and
+`wait_for_state`. The `AAA/BBB/CCC` path split is `sequence_path()`. A 404 on the
+newest sequence is treated as the feed lagging, not as an error: `wait_for_state`
+polls until the state file appears or a deadline passes. Diffs are written under
+`state_dir/diffs/` and left there until applied.
+
+`parse.py` reads with `lxml.etree.iterparse` (`resolve_entities=False`,
+`no_network=True`, `huge_tree=True`) and clears elements as it goes, so a diff is
+never held whole. `refs` come from every `<nd ref>` and every `<member>`, in
+document order, prefixed `node:`/`way:`/`relation:`. `roots()` matches on tag
+**keys** by prefix; `demotions()` marks a root that lost its matching tags.
+
+Verified by `tests/test_parse.py` (15 tests) and `tests/test_fetch.py`
+(10 tests), covering the acceptance criteria above: order preserved, mixed-type
+relation members, tagged nodes yielding no refs, demotion classification, one
+entry per object regardless of how many matching keys it carries, and a malformed
+document raising `DiffParseError` with the sequence in the message.
+
+`tests/test_fetch.py` was added on 2026-12-06. Until then this section named it
+and the file did not exist: `fetch.py` was only ever reached through
+`monkeypatch.setattr(..., "fetch_diff", ...)` in the worker tests, which replaces
+it instead of testing it. Nothing covered the `AAA/BBB/CCC` path split or the
+404-is-normal behaviour, and both are load-bearing — the first decides whether
+the right diff is fetched at all, the second whether the pipeline waits out the
+feed's lag or stalls at every busy minute.
+
+### Deviation: the captured diffs were not used as fixtures
+
+This issue asked for the three real diffs known to contain radio edits —
+sequences 7397922, 7398871 and 7397816 — to be stored under `tests/fixtures/`.
+They are not there. The fixtures are two small synthetic documents,
+`radio-way.osc` (855 B) and `demotion.osc` (285 B).
+
+The parse behaviour is covered; the *real-world shape* is not. A real way element
+carries attributes and child elements the synthetic ones omit, and the one thing
+a synthetic fixture cannot show is that OSM diffs always carry a complete `nd`
+list. That property is the premise of the whole design, and it is currently
+asserted in prose rather than tested against a captured document.
 
 ## Out of scope
 

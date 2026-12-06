@@ -34,6 +34,23 @@ def apply_schema(conn: psycopg.Connection) -> None:
     conn.commit()
 
 
+class NotATestDatabase(RuntimeError):
+    """Refused to empty something that is not a test database."""
+
+
+def check_test_database(name: str) -> None:
+    """Raise unless ``name`` is a test database.
+
+    The test database lives on the same PostGIS server as production, so a
+    TEST_DATABASE_URL with the suffix left off points at the system of record.
+    Truncating it would be one keystroke away and unrecoverable without a
+    re-bootstrap, so the destructive path checks where it is pointed.
+    """
+    if not name.endswith("_test"):
+        raise NotATestDatabase(
+            f"refusing to empty database {name!r}: test databases end in '_test'")
+
+
 def reset_schema(conn: psycopg.Connection) -> None:
     """Empty the schema. Tests only.
 
@@ -42,6 +59,8 @@ def reset_schema(conn: psycopg.Connection) -> None:
     Falls back to a rebuild when the schema is absent or stale.
     """
     with conn.cursor() as cur:
+        cur.execute("SELECT current_database()")
+        check_test_database(cur.fetchone()[0])
         cur.execute("SELECT to_regclass('osm_node') IS NOT NULL")
         if cur.fetchone()[0]:
             try:

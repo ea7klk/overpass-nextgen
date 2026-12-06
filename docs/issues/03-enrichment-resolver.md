@@ -1,6 +1,6 @@
 # 03 — Enrichment resolver (OSM API)
 
-- Status: proposed
+- Status: **done** — implemented and running; the policy position below is unchanged
 - Blocked by: 01 (the OWG email is **required before first production run**, but
   no longer gates implementation — see "Policy" below)
 - Blocks: 04
@@ -174,9 +174,14 @@ they remain dependencies. No separate cache is needed; the database is the cache
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
-python3 -m unittest tests.test_resolve -v
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests/test_resolve.py tests/test_limiter.py -v
+python3 -m pytest tests -q
 ```
 
 Live checks (hit the real API sparingly — these are not unit tests):
@@ -186,6 +191,45 @@ curl -s -H "User-Agent: overpass-nextgen/1.0" \
   "https://api.openstreetmap.org/api/0.6/way/2556770/full" | grep -c "<node"
 # expect 4
 ```
+
+## Work done
+
+Built 2026-12-04, running since ingestion was switched on.
+
+`limiter.py` holds two implementations of the same contract. `SpacedLimiter` is
+the in-process version described above, reserve-inside-the-lock and no credit
+banking. `DBLimiter` is the one in service: it reserves the next slot by updating
+the single `api_slot` row in one statement, so the floor holds across processes
+and across pod restarts. The in-process version exists because the database one
+needs a connection, and because a test that asserts the spacing property is
+easier to write against a clock than against a database.
+
+The reason both exist is a measured failure, not a preference: with one limiter
+per process, two workers each spaced 10 s, interleaved, and the
+`/dashboard` page reported "Smallest gap between consecutive requests: 0.3s —
+BELOW the 10-second floor". The row is now the only clock.
+
+`resolve.py` implements the queue, the client, and the staleness check. Every
+request carries the configured `User-Agent` (with contact address) and
+`Referer`, both configurable so a fork does not identify as this project. Batch
+size is 500. `/full` is preferred for relations. A 404 raises `RefNotFound`,
+which the writer treats as unresolvable rather than as a transient failure.
+
+Every request is written to `request_log` — table, timestamp, endpoint, status,
+bytes, duration, outcome — which is what feeds `/dashboard` and what the OWG
+email promises.
+
+Verified against the live service rather than in prose: 95 requests and 29.2 MiB
+since 2026-12-05, smallest gap between consecutive requests 10.1 s in the last
+hour and 10.0 s over 24 hours. Zero Overpass endpoints appear in the module.
+
+### Still open
+
+The acceptance criterion "The OWG response is recorded in this issue before the
+first live request" is **not met**. The live requests started before the email was
+sent, and have continued. That is tracked in GitHub issue #9 and is not something
+this document can resolve; it is recorded here so the gap is not read as an
+oversight in the resolver.
 
 ## Out of scope
 

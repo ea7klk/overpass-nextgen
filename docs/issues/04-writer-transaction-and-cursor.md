@@ -1,6 +1,6 @@
 # 04 — Writer: transaction, completeness, cursor
 
-- Status: proposed
+- Status: **done** — implemented, in service since 2026-12-06
 - Blocked by: 02, 03
 - Blocks: 05, 06
 - Risk: **high** — this is where the completeness invariant is enforced or lost
@@ -175,8 +175,17 @@ advance any further until investigated.
 
 - A root whose refs are all present applies with no network call.
 - A root with one missing ref resolves and writes deps-then-root in that order.
-- A root with an unresolvable ref is **not written**, appears in `held_root`, and
-  the cursor does **not** advance past it.
+- A root with an unresolvable ref is **not written** and appears in
+  `held_root`.
+
+  *Corrected 2026-12-06. This criterion used to add "and the cursor does not
+  advance past it", which contradicts the algorithm above and the code. The
+  cursor advances: the queue row is the durable record of outstanding work,
+  which is what makes the no-data-loss guarantee hold, and holding the cursor
+  would stall every later sequence behind one unresolved reference. Verified by
+  `test_cursor_still_advances_when_a_root_is_queued`. The document was wrong,
+  not the implementation — a criterion that cannot be satisfied alongside the
+  reasoning above it is worse than no criterion.*
 - An explicit delete removes the object and its edge rows in one transaction.
 - A demotion sets `retained = false` and does **not** delete the object.
 - After a delete or demotion, collection has run: no non-retained object remains
@@ -193,14 +202,49 @@ advance any further until investigated.
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
-python3 -m unittest tests.test_writer -v
-python3 -m unittest discover -s tests -v
+python3 -m pytest tests/test_writer.py -v
+python3 -m pytest tests -q
 
 # the constraint must actually fire
 psql "$DATABASE_URL" -c "UPDATE osm_way SET retained=true, geom=ST_GeomFromText('LINESTRING(0 0,1 1)',4326) WHERE id=<way with node_count=3>;"
 # expect: ERROR: new row violates check constraint "way_geom_complete"
 ```
+
+## Work done
+
+Built 2026-12-04, in service since 2026-12-06.
+
+`writer.py` implements the algorithm as written: test, enqueue, write in
+dependency order, demote, rebuild geometry, collect, seed held roots, and
+`set_state` — all inside one transaction that is committed at the end. An
+exception rolls back the data and the cursor together.
+
+Verified by `tests/test_writer.py`, 35 tests, one per acceptance criterion and
+several per rule:
+
+| criterion | test |
+| --- | --- |
+| refs all present, no network call | `test_root_with_all_refs_present_is_applied` |
+| missing ref queued, not written | `test_root_with_missing_ref_is_queued_not_written` |
+| cursor advances when queued | `test_cursor_still_advances_when_a_root_is_queued` |
+| partial resolution never stored | `test_root_with_partial_resolution_is_queued_not_stored` |
+| incomplete dependency way dropped | `test_incomplete_dependency_way_is_not_stored_at_all` |
+| explicit delete removes object and edges | `test_explicit_delete_removes_object_and_edges` |
+| demotion keeps a still-referenced object | `test_demotion_keeps_object_when_still_referenced` |
+| demotion collected when unreferenced | `test_demotion_collected_when_nothing_references_it` |
+| moved node updates parent geometry | `test_moved_node_updates_parent_way_geometry` |
+| irrelevant diff does no work | `test_irrelevant_diff_runs_no_collection_at_all` |
+
+One behaviour is worth recording because it is not obvious from the algorithm
+sketch: only the ways and relations actually touched by a diff are rebuilt
+(`test_only_affected_ways_are_rebuilt`). Rebuilding everything would be correct
+and far too slow at 6.6M dependencies.
 
 ## Out of scope
 

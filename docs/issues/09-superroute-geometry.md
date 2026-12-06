@@ -1,6 +1,8 @@
 # 09 — Superroutes must draw as paths, not as their bounding box
 
 - Status: implemented (0.2.6)
+- Tracked as: GitHub issue **#10** — its body describes a `ST_LineMerge` fix that
+  was **not** adopted; see "The fix" below
 - Blocked by: 07
 - Risk: medium — a wrong fix here is visible on every map
 - Size: small
@@ -21,6 +23,12 @@ relations, carrying `type=superroute`. They are hiking trails — the Westweg, t
 E1, the European long-distance paths. This dataset holds 57 of them because it
 keeps the dependency closure; the old dataset holds none, having stopped at the
 first relation.
+
+*2026-12-06: the live dataset holds **20** relations tagged `type=superroute`,
+17 of them retained — `rel["type"="superroute"];out count;` against the shim. The
+57 was measured against the bootstrap extract, and the count has moved as roots
+were added, demoted and collected. The argument does not depend on the number,
+but the number is no longer 57.*
 
 Overpass's `out geom` inlines coordinates for **node and way members only**. A
 superroute has neither, so its members carry no geometry. `osmtogeojson` then
@@ -50,9 +58,13 @@ Measured on the real data:
 
 | superroute | descendant ways | points |
 | --- | --- | --- |
-| 36367 Westweg | 11,363 | 89,533 |
+| 36367 *European long distance path E1 - part Germany* | 11,363 | 89,533 |
 | 1981030 | 9,215 | 73,705 |
 | 3734988 | 8,476 | 64,679 |
+
+*Corrected 2026-12-06: 36367 was labelled "Westweg" here. It is the E1 through
+Germany; the Westweg is 62900, which appears further down. Both were checked
+against the live shim — `rel(36367);out tags;` and `rel(62900);out tags;`.*
 
 At roughly 40 bytes per point that is 3.6 MB for one relation and well over
 10 MB for the Germany query — on a map that redraws as you pan. Member count is

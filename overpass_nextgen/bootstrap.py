@@ -117,24 +117,43 @@ def load_xml(conn: psycopg.Connection, xml_path: Path, prefix: str,
     return counts
 
 
-def bootstrap(database_url: str, pbf: Path, prefix: str) -> dict:
+def bootstrap(database_url: str, pbf: Path, prefix: str, force: bool = False) -> dict:
+    """Load a filtered planet extract into an empty schema.
+
+    Refuses a non-empty database unless ``force`` is set. This is the recovery
+    path for a damaged dataset, so it runs against a live database that other
+    processes may be writing to: it is meant to be called with the worker
+    stopped.
+
+    The emptiness check happens before the extract is built. On a planet-sized
+    PBF the filter-and-convert step takes minutes, and doing it only to discover
+    there is nothing to load wastes exactly the window an operator is trying to
+    keep short.
+    """
     sequence, timestamp = pbf_header(pbf)
-    with tempfile.TemporaryDirectory(prefix="bootstrap-") as tmp:
-        filtered_pbf = Path(tmp) / "filtered.osm.pbf"
-        filtered_xml = Path(tmp) / "filtered.osm"
-        extract(pbf, prefix, filtered_pbf)
-        subprocess.run(
-            ["osmium", "cat", str(filtered_pbf), "-o", str(filtered_xml), "--overwrite"],
-            check=True,
-        )
-        conn = connect(database_url)
-        try:
-            apply_schema(conn)
-            with conn.cursor() as cur:
-                cur.execute("SELECT count(*) FROM osm_node")
-                if cur.fetchone()[0]:
-                    raise BootstrapError("database is not empty; use --force to rebuild")
+    conn = connect(database_url)
+    try:
+        apply_schema(conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM osm_node")
+            existing = cur.fetchone()[0]
+        if existing and not force:
             conn.rollback()
+            return {
+                "sequence": sequence,
+                "timestamp": timestamp,
+                "already_bootstrapped": True,
+                "objects": existing,
+            }
+
+        with tempfile.TemporaryDirectory(prefix="bootstrap-") as tmp:
+            filtered_pbf = Path(tmp) / "filtered.osm.pbf"
+            filtered_xml = Path(tmp) / "filtered.osm"
+            extract(pbf, prefix, filtered_pbf)
+            subprocess.run(
+                ["osmium", "cat", str(filtered_pbf), "-o", str(filtered_xml), "--overwrite"],
+                check=True,
+            )
             with conn.cursor() as cur:
                 for table in ("way_node", "relation_member", "osm_node", "osm_way",
                               "osm_relation", "enrichment_queue", "held_root"):
@@ -142,11 +161,11 @@ def bootstrap(database_url: str, pbf: Path, prefix: str) -> dict:
             counts = load_xml(conn, filtered_xml, prefix)
             set_state(conn, sequence, timestamp)
             conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
     return {"sequence": sequence, "timestamp": timestamp, "loaded": counts}
 
 
@@ -156,12 +175,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pbf", required=True, type=Path)
     parser.add_argument("--prefix", default="communication:amateur_radio")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--force", action="store_true",
+        help="rebuild even though the database is not empty; "
+             "stops at nothing, so stop the worker first")
     args = parser.parse_args(argv)
     sequence, timestamp = pbf_header(args.pbf)
     if args.dry_run:
         print(f"would bootstrap at sequence {sequence} ({timestamp})")
         return 0
-    result = bootstrap(args.database_url, args.pbf, args.prefix)
+    result = bootstrap(args.database_url, args.pbf, args.prefix, force=args.force)
     print(json.dumps(result, indent=2))
     return 0
 

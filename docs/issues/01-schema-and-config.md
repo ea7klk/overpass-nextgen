@@ -1,6 +1,6 @@
 # 01 — PostGIS schema and configuration
 
-- Status: proposed
+- Status: **done** — implemented, in service since 2026-12-06
 - Blocked by: —
 - Blocks: 02, 03, 07
 - Risk: medium — this is the system of record and its shape constrains everything
@@ -92,20 +92,67 @@ the worker both depend on this.
 
 ## Verification
 
+The commands below were `python3 -m unittest ...` until 2026-12-06, and none of
+them ran a single test: the suite is pytest, so unittest collected nothing and
+exited 5 (`NO TESTS RAN`). Some file names were wrong too. Corrected here.
+Database tests skip themselves unless `TEST_DATABASE_URL` is set.
+
 ```
 psql "$DATABASE_URL" -f schema.sql
 psql "$DATABASE_URL" -c "EXPLAIN ANALYZE SELECT count(*) FROM osm_node WHERE retained AND lat BETWEEN 50.9 AND 51.0 AND lon BETWEEN 7.0 AND 7.3;"
 # expect Index Scan using osm_node_root_bbox, ~0.03 ms
-python3 -m unittest tests.test_config -v
+python3 -m pytest tests/test_config.py tests/test_schema.py -v
 ```
+
+## Work done
+
+Built 2026-12-04, in service since 2026-12-06.
+
+`schema.sql` carries all five load-bearing decisions as written: `retained` on
+all three object tables with partial indexes predicated on it (`osm_node_root_bbox`,
+`osm_node_tags`, `osm_way_geom`, `osm_relation_geom`, `osm_relation_bbox`), no
+geometry column on `osm_node`, the `way_geom_complete` CHECK, `ON DELETE CASCADE`
+on both edge tables, and `enrichment_queue` alongside `held_root`.
+
+Two tables were added beyond this brief, both required by later work rather than
+convenience: `request_log` (03 — the OWG email promises the volume is recorded)
+and `api_slot` (03 — the shared ten-second clock; a per-process limiter was tried
+first and left 0.3 s holes between processes).
+
+Verified by `tests/test_schema.py`, 6 tests: idempotency, the partial index
+exists, the CHECK rejects partial geometry and allows a held way with none, the
+edge cascade, and the `replication_state` singleton.
+
+Added 2026-12-06: `db.reset_schema()` now refuses to truncate a database whose
+name does not end in `_test` (`tests/test_db_guard.py`). The test database is a
+second database on the same PostGIS server as the system of record, so a
+`TEST_DATABASE_URL` with the suffix left off would have pointed the fixture's
+`TRUNCATE` at 6.7M live objects. CI was using a database called `nextgen`; it now
+creates `nextgen_test`, so the guard holds there too instead of being softened
+with an override.
+
+### Not built: `migrations/` and `schema_version`
+
+This section asked for a numbered migration directory and a `schema_version`
+table. Neither exists. The schema is applied wholesale by `db.apply_schema()` on
+every worker start and on bootstrap, and every statement is `IF NOT EXISTS`, so
+"applying it twice is a no-op" holds and needs no version table.
+
+What that does **not** cover is the case a migration system exists for: changing
+a column. `CREATE TABLE IF NOT EXISTS` silently ignores the new definition, so a
+future `ALTER` would have to be applied by hand against a 2.2 GB production
+database with no record of which changes have landed. This is a real gap, left
+open deliberately rather than papered over — the right fix is probably a version
+row plus ordered statements in `apply_schema()`, and it should be decided before
+the first column changes, not after.
 
 ## Out of scope
 
 - Loading data (06).
 - Any query surface (07).
 
-## Open decisions
+## Decisions taken
 
-- Whether to use `jsonb` for tags or a normalised `tag(key, value, object)`
-  table. Recommend `jsonb`: measured at 131 MB for 153,802 ways including tags,
-  and GIN gives the `tags ? 'key'` lookup the shim needs.
+- **`jsonb` for tags**, not a normalised `tag(key, value, object)` table:
+  measured at 131 MB for 153,802 ways including tags, and GIN gives the
+  `tags ? 'key'` lookup the shim needs. Built that way.

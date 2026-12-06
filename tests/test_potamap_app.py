@@ -147,3 +147,20 @@ def test_script_tag_carries_a_cache_buster():
     """app.js is served with max-age=3600; a new query defeats a stale copy."""
     index = (APP.parent / "index.html").read_text(encoding="utf-8")
     assert "app.js?v=" in index, "without a version, browsers keep the old file for an hour"
+
+
+def test_no_reference_to_the_old_overpass_instance():
+    """Map data must come from the shim, including the code's own fallback.
+
+    config.js supplies the URL. The fallback only applies when config.js is
+    missing or unreadable -- and in that case silently querying the old
+    instance would serve a different dataset instead of failing visibly.
+    """
+    for path in sorted(APP.parent.glob("*.js")) + [APP.parent / "index.html"]:
+        if path.name.endswith(".gz"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert "api.spainip.es/v1/overpass" not in text, f"{path.name} still names the old Overpass"
+        assert "overpass.ea7klk.es" not in text, f"{path.name} still names the old Overpass"
+
+    assert "overpass-next.ea7klk.es" in APP.read_text(encoding="utf-8")

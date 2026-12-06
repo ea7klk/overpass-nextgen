@@ -324,7 +324,11 @@ class OSM4Leaflet extends L.Layer {
     }
 
     async fetchPOTAData(query) {
-        const overpassUrl = window.OVERPASS_URL || 'https://api.spainip.es/v1/overpass/interpreter';
+        // Fallback is the shim, not the old instance. config.js supplies this value,
+        // so the fallback only applies when config.js is missing or unreadable --
+        // and in that case querying the old Overpass would quietly serve a
+        // different dataset instead of failing visibly.
+        const overpassUrl = window.OVERPASS_URL || 'https://overpass-next.ea7klk.es/api/interpreter';
         const url = `${overpassUrl}?data=${encodeURIComponent(query)}`;
         
         try {

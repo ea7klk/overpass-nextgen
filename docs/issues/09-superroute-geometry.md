@@ -122,6 +122,23 @@ The Westweg (62900) now arrives as 1,969 way members with geometry, 3,999
 points, no bounding box. Zero bounding-box-shaped polygons remain anywhere in
 the Germany response.
 
+## Work done
+
+Shipped in 0.2.6 as described above, and still in service under 1.0.x. The
+implementation is `overpass_nextgen/shim/geojson.py` (superroute descent, per-
+relation tolerance) and `evaluate.py` (`_member_geometry`, which simplifies the
+member geometry that dominates a country view).
+
+This brief is the one place the *rejected* approach is recorded: merging was
+considered — `ST_LineMerge` into connected chains — and turned down, because it
+invents geometry that does not exist upstream and needs synthetic member ids.
+GitHub issue #10 still describes that approach in its original body; it was
+corrected on 2026-12-06 and closed.
+
+Verified by the measurements above, by `tests/test_shim_geojson.py` (13 tests),
+and against the live shim: 20 relations tagged `type=superroute`, 17 retained,
+zero bounding-box polygons in the Germany response.
+
 ## The cost, stated plainly
 
 osmtogeojson emits **one feature per member way**. Not merging means the trails

@@ -543,3 +543,35 @@ Two things are worth reading carefully:
 The 100m CPU request is now the likely constraint rather than the query path;
 that has not been measured and would be the next experiment if higher
 throughput is wanted.
+
+## 16. Response compression (2026-12-06)
+
+A country-scale `out geom` answer is 12.4 MiB of JSON, almost all coordinates.
+The shim sent it uncompressed even when the client asked for gzip.
+
+Measured on the real Germany query (`47.0,5.5,55.0,15.5`), 12,991,091 bytes:
+
+| encoding | bytes | ratio | compress time |
+|---|---|---|---|
+| identity | 12,991,091 | — | — |
+| gzip -6 | 2,334,914 | 18.0% | 272 ms |
+| brotli q4 | **2,179,518** | **16.8%** | **190 ms** |
+
+Brotli wins on both size and time, so it is preferred when offered; gzip is kept
+because some clients still send only that.
+
+Verified on the deployment:
+
+```
+identity            12,991,091   (Content-Encoding absent)
+gzip                 2,334,914   (Content-Encoding: gzip)
+br                   2,179,518   (Content-Encoding: br)
+vary                 Origin, Accept-Encoding
+```
+
+Both decompress to bytes identical to the identity response, and the JSON parses
+to the same 517 elements. Bodies under 1 KiB are left alone -- `/healthz` still
+answers 2 bytes with no `Content-Encoding`.
+
+In a browser, the map's first interpreter response arrives in ~1.05 s carrying
+553 KB of brotli, and trail popups still open.

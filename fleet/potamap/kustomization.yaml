@@ -6,3 +6,18 @@ resources:
   - deployment.yaml
   - service.yaml
   - ingressroute.yaml
+
+# app.js is the image's own file with one fix: osmtogeojson puts a containing
+# relation's tags in `reltags`, and the app read only `tags`, so no popup was
+# bound to any feature whose park came from a relation -- every segment of every
+# trail. The generator adds a content hash to the name and rewrites the
+# deployment's reference, so changing this file rolls the pods; a subPath mount
+# would otherwise keep serving the old copy until something else restarted them.
+configMapGenerator:
+  - name: pota-map-appjs
+    files:
+      - app.js
+      # Carries a ?v= on the app.js script tag. nginx serves app.js with
+      # max-age=3600, so without it returning visitors keep the old file for an
+      # hour after a fix.
+      - index.html

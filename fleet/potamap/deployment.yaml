@@ -49,6 +49,18 @@ spec:
             # and skew the existing figures.
             - name: MATOMO_ENABLED
               value: "false"
+          volumeMounts:
+            # The image's app.js, patched. Mounted as a file rather than the
+            # whole web root, which also holds index.html, styles.css and the
+            # spot scripts.
+            - name: appjs
+              mountPath: /usr/share/nginx/html/app.js
+              subPath: app.js
+              readOnly: true
+            - name: appjs
+              mountPath: /usr/share/nginx/html/index.html
+              subPath: index.html
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /
@@ -68,3 +80,7 @@ spec:
             requests:
               cpu: 25m
               memory: 64Mi
+      volumes:
+        - name: appjs
+          configMap:
+            name: pota-map-appjs

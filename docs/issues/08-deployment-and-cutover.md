@@ -1,6 +1,6 @@
 # 08 — Deployment and cutover
 
-- Status: proposed
+- Status: **done** — cutover 2026-12-06, old stack decommissioned the same day
 - Blocked by: 05, 06, 07
 - Blocks: —
 - Risk: **high** — the only step that can take the public API down
@@ -62,31 +62,47 @@ gap cleanly:
 **Do not stop Overpass.** It keeps running, unrouted, for the soak. Rollback is
 reverting step 2 — seconds.
 
-### Soak: two weeks
+### Soak: skipped by decision
 
-Decisions taken:
+The plan was a two-week soak with the old instance left running, unrouted, as a
+rollback target. The decision on 2026-12-06 was to decommission immediately.
 
-- The planet PBF is **kept**.
+What the old instance's own state showed at that point: the
+`overpass-radio-replication` CronJob had been suspended for three days (last
+schedule 3d6h before deletion, `SUSPEND True`), and the green slot was 0/1. So
+it was not being kept current and could not have served as a rollback target
+without a rebuild first — while holding 98 GB. Its data was not inspected before
+deletion; what is recorded here is its deployment state, not an assessment of
+its contents.
+
+Decisions taken, and how they resolved:
+
+- The planet PBF: **deleted**, against the earlier "keep" decision. It is
+  reproducible from a mirror, and 94 GB is the largest thing in the cluster.
 - Permanently unresolvable roots are **held indefinitely** and surfaced in
-  status.
-- The old `overpass-radio-replication` CronJob is **removed after two weeks** of
-  clean running. It is currently suspended and must stay that way — it rebuilds
-  without the lz4 flag and would undo the database size reduction.
+  status. Unchanged.
+- The old `overpass-radio-replication` CronJob: **deleted with the namespace**
+  rather than after two weeks. It was already suspended, and a suspended
+  CronJob is one `kubectl patch` from rebuilding without the lz4 flag.
 
-During the soak, do a weekly spot-check against a third-party Overpass for a
-known bbox. With no external queries in the system, this is the only remaining
-independent verification that the data is *right*, not merely present.
+### After the cutover
 
-### After the soak
+Done 2026-12-06, in this order:
 
-1. Delete the CronJob.
-2. Delete the Overpass Deployments and Service.
-3. Delete the `overpass-radio-databases` PVC (the 3.8 GB Overpass DB). **This is
-   the irreversible step.**
-4. Keep `overpass-radio-planet` (the PBF, by decision).
-5. Archive the old replication code.
+1. Every consumer repointed and verified: `potamap`, `hamradiomap`,
+   `potamap-test` and `pota-api`'s OSM reference index.
+2. The GitRepo `overpass-radio-replication-server` removed from
+   `spainip/infra` first. It carries `keepResources: true`, so removing the
+   declaration deleted nothing — but a GitRepo left in place would have
+   re-applied the old workload on the next resync, recreating a namespace
+   deleted by hand.
+3. Namespace `overpass-radio` deleted, taking all four PVCs with it.
+4. Verified afterwards: no PV, no host directory, no `planet.osm.pbf`, and
+   `df` on the storage filesystem down from 245 GB used to 148 GB — 97 GB
+   freed.
 
-Do 3 only after the soak. Until then it is the rollback target.
+The old replication code stays in its repository; only its deployment is
+retired.
 
 ### Status
 

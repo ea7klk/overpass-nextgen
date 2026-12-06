@@ -14,7 +14,7 @@ once the schema exists.
 | 05 | Propagation, demotion, and dependency collection | 04 |
 | 06 | Bootstrap from the planet PBF | 04 |
 | 07 | Overpass-conforming query shim | 01 |
-| 08 | Deployment and cutover | 05, 06, 07 |
+| 08 | Deployment and cutover | 05, 06, 07 — **done 2026-12-06**, old stack deleted |
 
 ```
 01 ──┬──► 02 ──┐

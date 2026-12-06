@@ -6,10 +6,18 @@ and nothing that stops being reachable from a root. Kept current from minutely
 replication, in both directions — enrichment when dependencies are missing,
 collection when a root is deleted or de-tagged.
 
-Status: **deployed to `https://overpass-next.ea7klk.es`** in namespace
-`radio-overpass-next`, serving the same two consumers as the existing instance.
-The worker is present but idling (`WORKER_ENABLED=0`) pending the OWG email and
-a decision to switch ingestion on.
+Status: **in service at `https://overpass-next.ea7klk.es`**, namespace
+`radio-overpass-next`. Ingestion is on: the worker follows minutely replication
+(`WORKER_ENABLED=1`, `WORKER_MODE=all`) and enriches missing dependencies from
+the OSM API at a ten-second floor.
+
+Consumers are `potamap.ea7klk.es` and `hamradiomap.ea7klk.es`, both reading
+`/api/geojson`, and `pota-api`'s OSM reference index. The previous Overpass
+instance was retired on 2026-12-06.
+
+The email to the OSMF Operations Working Group is still a draft
+(`docs/owg-email.md`) and was meant to be sent before the first production
+enrichment run. It was not — see that file.
 
 ## The problem in one paragraph
 

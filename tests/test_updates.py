@@ -6,12 +6,10 @@ already holds is not merely applied but *visible* -- until this table existed,
 an edit to a dependency was indistinguishable from nothing happening.
 """
 import pytest
-from fastapi.testclient import TestClient
 
-from tests.conftest import requires_db, DATABASE_URL
+from tests.conftest import requires_db, shim_client
 from overpass_nextgen.db import set_state
 from overpass_nextgen.parse import DiffObject
-from overpass_nextgen.shim.api import create_app
 from overpass_nextgen.writer import apply_diff
 
 pytestmark = requires_db
@@ -195,7 +193,8 @@ def test_dequeue_without_a_matching_update_row_is_harmless(conn):
 def client(conn):
     set_state(conn, 7401202, "2026-12-04T22:14:33Z")
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 def add_updates(conn, sequences, when="now()", new_entities=1):

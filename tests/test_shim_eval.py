@@ -6,13 +6,13 @@ not merely that a query parses.
 import json
 
 import psycopg
+import contextlib
+
 import pytest
 from psycopg.types.json import Jsonb
-from fastapi.testclient import TestClient
 
-from tests.conftest import requires_db, DATABASE_URL
+from tests.conftest import requires_db, shim_client
 from overpass_nextgen.db import set_state
-from overpass_nextgen.shim.api import create_app
 
 pytestmark = requires_db
 PREFIX = "communication:amateur_radio"
@@ -38,7 +38,8 @@ def client(conn):
         cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
                     " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=20")
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 def ids(body):
@@ -204,7 +205,8 @@ def geom_client(conn):
         cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
                     " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=20")
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 def test_out_geom_way_carries_bounds_and_nodes(geom_client):
@@ -278,7 +280,7 @@ def test_out_center_still_emits_center(geom_client):
 # is the same outcome as the old map and follows the rule the rest of this
 # project uses: absent rather than wrong.
 
-def test_undrawable_relation_gets_no_bounds(conn):
+def test_undrawable_relation_gets_no_bounds(conn, request):
     """A relation with nothing drawable anywhere must not become a box.
 
     This is the fallback osmtogeojson applies: bounds and no member geometry
@@ -305,7 +307,9 @@ def test_undrawable_relation_gets_no_bounds(conn):
             cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
                         " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=%s", (rid,))
     conn.commit()
-    client = TestClient(create_app(DATABASE_URL))
+    stack = contextlib.ExitStack()
+    request.addfinalizer(stack.close)
+    client = stack.enter_context(shim_client())
 
     # relation 33 holds only relation 34, whose single member is a node:
     # nothing anywhere resolves to a line, so there is nothing to draw.
@@ -328,7 +332,7 @@ def test_undrawable_relation_gets_no_bounds(conn):
     assert normal["bounds"]["minlat"] == pytest.approx(50.0)
 
 
-def test_out_center_keeps_bounds_for_a_superroute(conn):
+def test_out_center_keeps_bounds_for_a_superroute(conn, request):
     """`out center` is how hamradiomap places markers; it needs the centre."""
     from psycopg.types.json import Jsonb as J
     set_state(conn, 7401202, "2026-12-04T22:14:33Z")
@@ -341,7 +345,9 @@ def test_out_center_keeps_bounds_for_a_superroute(conn):
             cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(9.0,51.0),4326),"
                         " bbox = ST_MakeEnvelope(8.9,50.9,9.1,51.1,4326) WHERE id=%s", (rid,))
     conn.commit()
-    client = TestClient(create_app(DATABASE_URL))
+    stack = contextlib.ExitStack()
+    request.addfinalizer(stack.close)
+    client = stack.enter_context(shim_client())
 
     element = ask(client, '[out:json];relation(41);out center tags;').json()["elements"][0]
     assert element["center"]["lat"] == pytest.approx(51.0, abs=1e-6)
@@ -391,7 +397,8 @@ def superroute_client(conn):
             cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.1,50.1),4326),"
                         " bbox = ST_MakeEnvelope(7.0,50.0,7.2,50.2,4326) WHERE id=%s", (rid,))
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 def test_superroute_geom_is_drawn_as_paths(superroute_client):
@@ -554,9 +561,9 @@ def test_geometry_assembly_uses_a_bounded_number_of_queries(conn):
     monkey = pytest.MonkeyPatch()
     monkey.setattr(psycopg.Cursor, "execute", counting)
     try:
-        client = TestClient(create_app(DATABASE_URL))
-        # every relation in scope: 20 ordinary ones plus the superroute
-        body = ask(client, '[out:json];relation["communication:amateur_radio:sota"];out geom;').json()
+        with shim_client() as client:
+            # every relation in scope: 20 ordinary ones plus the superroute
+            body = ask(client, '[out:json];relation["communication:amateur_radio:sota"];out geom;').json()
     finally:
         monkey.undo()
 
@@ -566,7 +573,7 @@ def test_geometry_assembly_uses_a_bounded_number_of_queries(conn):
         f"not one query per relation. queries: {calls}")
 
 
-def test_superroute_expansion_is_limited_to_the_viewport(conn):
+def test_superroute_expansion_is_limited_to_the_viewport(conn, request):
     """Only the descent the window can show.
 
     Measured on a city view of the Black Forest: five trails intersect the
@@ -601,7 +608,9 @@ def test_superroute_expansion_is_limited_to_the_viewport(conn):
             cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
                         " bbox = ST_MakeEnvelope(7.0,50.0,7.1,60.1,4326) WHERE id=%s", (rid,))
     conn.commit()
-    client = TestClient(create_app(DATABASE_URL))
+    stack = contextlib.ExitStack()
+    request.addfinalizer(stack.close)
+    client = stack.enter_context(shim_client())
 
     # a window around way 10 only
     in_view = ask(client, '[out:json];relation(91)(49.9,6.9,50.2,7.2);out geom;').json()

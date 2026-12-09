@@ -1,9 +1,7 @@
 """The dashboard: a page a human can read and evidence they can paste."""
 import pytest
-from fastapi.testclient import TestClient
-from tests.conftest import requires_db, DATABASE_URL
+from tests.conftest import requires_db, shim_client
 from overpass_nextgen.db import set_state
-from overpass_nextgen.shim.api import create_app
 from overpass_nextgen.usage import record
 
 pytestmark = requires_db
@@ -13,7 +11,8 @@ pytestmark = requires_db
 def client(conn):
     set_state(conn, 7400591, "2026-12-04T11:52:06Z")
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 def test_dashboard_renders(client):
@@ -93,7 +92,8 @@ def test_dashboard_answers_whether_the_floor_holds_now(conn):
     set_state(conn, 7400591, "2026-12-04T11:52:06Z")
     conn.commit()
 
-    r = TestClient(create_app(DATABASE_URL)).get("/dashboard")
+    with shim_client() as c:
+        r = c.get("/dashboard")
     assert r.status_code == 200
     assert "Since the last gap below the floor" in r.text
     assert "in line with the 10-second floor" in r.text, "current behaviour is compliant"

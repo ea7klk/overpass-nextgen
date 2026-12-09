@@ -7,11 +7,9 @@ GeoJSON. Measured; see geojson.py.
 """
 import pytest
 from psycopg.types.json import Jsonb
-from fastapi.testclient import TestClient
 
-from tests.conftest import requires_db, DATABASE_URL
+from tests.conftest import requires_db, shim_client
 from overpass_nextgen.db import set_state
-from overpass_nextgen.shim.api import create_app
 
 pytestmark = requires_db
 PREFIX = "communication:amateur_radio"
@@ -37,7 +35,8 @@ def client(conn):
         cur.execute("UPDATE osm_relation SET geom = ST_SetSRID(ST_MakePoint(7.05,50.05),4326),"
                     " bbox = ST_MakeEnvelope(7.0,50.0,7.1,50.1,4326) WHERE id=20")
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 def ask(client, query):

@@ -18,7 +18,12 @@ h2{font-size:1.05rem;margin-top:2rem;border-bottom:1px solid #dde;padding-bottom
 table{border-collapse:collapse;width:100%;margin-top:.5rem}
 th,td{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #eef}
 th{font-weight:600;color:#345}
-td.n{text-align:right;font-variant-numeric:tabular-nums}
+/* Numeric columns align right in the body *and* in the header. Only td.n had a
+   rule, so a `th.n` fell back to the `th,td` left alignment and every numeric
+   column's title sat over the far edge of its values. `tabular-nums` belongs on
+   both for the same reason: a header is a word, a column is a set of digits. */
+th.n,td.n{text-align:right;font-variant-numeric:tabular-nums}
+th,td{vertical-align:bottom}
 .big{font-size:2rem;font-weight:600}
 .good{color:#1a7f37}.warn{color:#9a6700}.note{color:#57606a;font-size:0.9em}
 .bar{background:#4a7;height:.7rem;display:block;min-width:2px}

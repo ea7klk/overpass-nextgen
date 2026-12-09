@@ -29,3 +29,32 @@ def conn():
     with psycopg.connect(DATABASE_URL, autocommit=True) as c:
         reset_schema(c)
         yield c
+
+
+def shim_client(database_url: str | None = None):
+    """A TestClient for the shim, used as a context manager.
+
+    `TestClient(create_app(...))` on its own never runs the app's lifespan, so
+    the connection pool it opens is never closed. With ~50 app instances across
+    this suite that exhausted Postgres's 100-connection limit late in the run --
+    surfacing as one unrelated test failing with "sorry, too many clients
+    already", which looks like flakiness and is not.
+
+    Entering the client runs startup and leaving it runs shutdown, where
+    `api.create_app` closes the pool. Anything that needs a client should use
+    this rather than constructing one directly.
+    """
+    from fastapi.testclient import TestClient
+    from overpass_nextgen.shim.api import create_app
+
+    return TestClient(create_app(database_url or DATABASE_URL))
+
+
+@pytest.fixture()
+def client(conn):
+    """A shim client on the freshly truncated database, with the pool closed."""
+    from overpass_nextgen.db import set_state
+    set_state(conn, 7401202, "2026-12-04T22:14:33Z")
+    conn.commit()
+    with shim_client() as c:
+        yield c

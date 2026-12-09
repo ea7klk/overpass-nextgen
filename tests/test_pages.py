@@ -1,10 +1,8 @@
 """The /queue and /database pages: readable, escaped, and honest when empty."""
 import pytest
-from fastapi.testclient import TestClient
 
-from tests.conftest import requires_db, DATABASE_URL
+from tests.conftest import requires_db, shim_client
 from overpass_nextgen.db import set_state
-from overpass_nextgen.shim.api import create_app
 
 pytestmark = requires_db
 
@@ -26,7 +24,8 @@ def client(conn):
                        VALUES ('way:99', 2, 7401050, 3, now() + interval '1 hour',
                                'ResolveError: HTTP 429')""")
     conn.commit()
-    return TestClient(create_app(DATABASE_URL))
+    with shim_client() as c:
+        yield c
 
 
 # --- queue ---------------------------------------------------------------

@@ -21,6 +21,7 @@ _TABLES = (
     "held_root",
     "request_log",
     "api_slot",
+    "update_log",
 )
 
 

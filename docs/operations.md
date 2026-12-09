@@ -160,13 +160,44 @@ SELECT count(*) FROM held_root          held roots
 `enrichment_queue` drains at roughly one root per 10 seconds by design. A few
 queued roots is normal; a queue that grows for hours is not.
 
+### The update log
+
+`update_log` holds one row per applied minutely diff — around 1,440 a day, tens
+of MB a year, which is under a tenth of a percent of the dataset it describes.
+It exists because neither `replication_state` (one row, where the cursor is now)
+nor `request_log` (outbound API calls only) can answer "what has this service
+been doing".
+
+Per row: the diff's sequence and the timestamp OSM published it (`observed_at`,
+not when we applied it — after an outage the backlog belongs to the past), counts
+of new and updated entities and dependencies, and three numbers about the
+dependencies the diff's entities needed:
+
+- **identified** — distinct references of those entities, excluding references
+  that are themselves entities in the same update;
+- **already held** — how many of those the database had at that moment;
+- **fetched** — how many were retrieved from the OSM API.
+
+`fetched` is the only column written twice. The apply seeds it with whatever it
+resolved inline, and the worker increments it as the queue drains, credited to
+the update that first needed the object (`enrichment_queue.first_seen`).
+A re-apply of the same sequence keeps the larger value, so a retry cannot erase
+minutes of attribution. The invariant is
+`identified = already held + fetched + still queued`, which is why the number on
+the page can still grow for a recent update.
+
+Every diff gets a row, including ones that touched nothing we hold: they are the
+denominator for the period table. Only diffs that added a radio-tagged entity or
+changed a stored row appear in the list below it.
+
 ### Pages
 
-Three read-only HTML pages, no JavaScript, each with a JSON twin:
+Four read-only HTML pages, no JavaScript, each with a JSON twin:
 
 | Page | Answers |
 |---|---|
 | `/dashboard` | how much OSM API traffic this has made, and whether the 10-second floor holds |
+| `/updates` | what the minutely feed delivered, how much of it touched the dataset, and what each of those updates cost |
 | `/queue` | what is waiting to be looked up, what is backing off, what is held |
 | `/database` | how large the dataset is, split into entities and their dependencies |
 
@@ -206,7 +237,8 @@ Consequences worth knowing before diagnosing a map problem:
   breaks the maps without touching this repository; `docs/shim-compliance.md`
   records what they actually send and the measured agreement.
 
-`/api/usage.json`, `/api/queue.json` and `/api/database.json` return the same
+`/api/usage.json`, `/api/updates.json`, `/api/queue.json` and
+`/api/database.json` return the same
 data. The database counts are exact, so the page costs about a second over six
 million rows; it is a look-at-it-occasionally page, not a polling target.
 
@@ -223,6 +255,7 @@ psql "$DATABASE_URL" -tAc "SELECT count(*), min(since) FROM held_root"
 ```
 
 ## Runbook
+
 
 ### Worker not advancing
 

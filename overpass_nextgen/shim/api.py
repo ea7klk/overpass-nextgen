@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from psycopg_pool import ConnectionPool
 
 from ..db import get_state
-from ..inventory import database_report, queue_report
+from ..inventory import database_report, queue_report, updates_report
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
 from . import dashboard, pages
 from .compression import MIN_SIZE, choose_encoding, compress
@@ -366,6 +366,37 @@ def create_app(database_url: str) -> FastAPI:
         try:
             return HTMLResponse(pages.render_database(
                 await run_in_threadpool(_report(database_report))))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+
+    def _page_number(request: Request) -> int:
+        """A page argument a stranger can type. Junk means page one, not a 500."""
+        try:
+            return max(1, int(request.query_params.get("page", "1")))
+        except (TypeError, ValueError):
+            return 1
+
+    @app.get("/updates")
+    async def updates_page(request: Request):
+        page = _page_number(request)
+
+        def read():
+            with connect() as conn:
+                return updates_report(conn, page=page)
+        try:
+            return HTMLResponse(pages.render_updates(await run_in_threadpool(read)))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+
+    @app.get("/api/updates.json")
+    async def updates_json(request: Request):
+        page = _page_number(request)
+
+        def read():
+            with connect() as conn:
+                return updates_report(conn, page=page)
+        try:
+            return JSONResponse(await run_in_threadpool(read))
         except psycopg.Error:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
 

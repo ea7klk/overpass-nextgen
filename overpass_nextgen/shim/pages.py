@@ -12,7 +12,8 @@ import html
 
 from .dashboard import STYLE, fmt_bytes
 
-NAV = (("Usage", "/dashboard"), ("Queue", "/queue"), ("Database", "/database"))
+NAV = (("Usage", "/dashboard"), ("Updates", "/updates"),
+       ("Queue", "/queue"), ("Database", "/database"))
 
 
 def _shell(title: str, subtitle: str, body: list[str]) -> str:
@@ -159,5 +160,124 @@ def render_database(report: dict) -> str:
     return _shell(
         "Database",
         "What the filtered OSM dataset occupies and what that space is spent on.",
+        body,
+    )
+
+
+def _when(value: str | None) -> str:
+    """ISO timestamp to something readable, keeping the zone visible.
+
+    The column is timestamptz and the service runs in UTC, so the offset is
+    rendered rather than dropped: two people reading this page in different
+    timezones should not have to guess whose midnight a row belongs to.
+    """
+    if not value:
+        return ""
+    text = value.replace("T", " ")
+    if text.endswith("+00:00"):
+        return text[:19] + " UTC"
+    return text[:19]
+
+
+def render_updates(report: dict) -> str:
+    esc = html.escape
+    body: list[str] = []
+
+    body.append("<h2>Updates received</h2>")
+    body.append(
+        "<p class=note>Every minutely replication diff the worker applied. "
+        "<strong>With new radio entities</strong> counts the updates that "
+        "introduced at least one object carrying the filter tag; the last column "
+        "is how many such entities those updates added between them.</p>"
+    )
+    body.append("<table><tr><th>Period<th class=n>Updates"
+                "<th class=n>With new radio entities"
+                "<th class=n>New radio entities</tr>")
+    for row in report["periods"]:
+        body.append(
+            f'<tr><td>{esc(row["label"])}'
+            f'<td class=n>{row["updates"]:,}'
+            f'<td class=n>{row["with_new_entities"]:,}'
+            f'<td class=n>{row["new_entities"]:,}</tr>'
+        )
+    body.append("</table>")
+    body.append(
+        "<p class=note>Weeks start on Monday, and boundaries are computed in UTC. "
+        "A period counts updates by the timestamp OSM published them, not by when "
+        "this worker applied them, so catching up after an outage reports the "
+        "past as the past.</p>"
+    )
+
+    body.append("<h2>Updates that changed stored data</h2>")
+    body.append(
+        "<p class=note>Listed: updates that added a radio-tagged entity, "
+        "<em>or</em> that changed an entity or dependency already in the "
+        "database. Both are applied &mdash; an edit to a row we already hold is "
+        "written exactly like a new one &mdash; so both belong here. A diff "
+        "touching only objects outside the dataset is counted above and not "
+        "listed.</p>"
+    )
+    body.append(
+        "<p class=note><strong>Dependencies identified</strong> are the distinct "
+        "references of the entities in this update, excluding references that "
+        "are themselves entities here &mdash; a tagged sibling is not a "
+        "dependency. <strong>Already held</strong> were in the database at that "
+        "moment. <strong>Fetched</strong> counts those retrieved from the OSM "
+        "API: the ones resolved during the update itself, plus the ones queued "
+        "and credited as the resolver reaches them, so the number lags the "
+        "update and can still be growing.</p>"
+    )
+
+    if not report["entries"]:
+        if report["total"]:
+            body.append(
+                f'<p class=empty>Page {report["page"]} is past the end: '
+                f'{report["total"]:,} updates match, across '
+                f'{report["pages"]:,} page(s).</p>'
+            )
+        else:
+            body.append(
+                '<p class=empty>No update has yet added a radio-tagged entity or '
+                "changed a stored object. The table above still counts every "
+                "update received.</p>"
+            )
+    else:
+        body.append("<table><tr><th class=n>Sequence<th>Date and time"
+                    "<th class=n>New entities<th class=n>Dependencies identified"
+                    "<th class=n>Already held<th class=n>Fetched</tr>")
+        for row in report["entries"]:
+            body.append(
+                f'<tr><td class=n>{row["sequence"]:,}'
+                f'<td>{esc(_when(row["observed_at"]))}'
+                f'<td class=n>{row["new_entities"]:,}'
+                f'<td class=n>{row["dependencies_identified"]:,}'
+                f'<td class=n>{row["dependencies_present"]:,}'
+                f'<td class=n>{row["dependencies_fetched"]:,}</tr>'
+            )
+        body.append("</table>")
+
+    page, pages = report["page"], report["pages"]
+    if pages > 1:
+        def link(target: int, label: str) -> str:
+            # Labels are literals, not entities: escaping the text and then
+            # writing `&laquo;` through it would print the entity instead of the
+            # character.
+            return f'<a href="/updates?page={target}">{esc(label)}</a>'
+
+        parts = [f'Page {page:,} of {pages:,}']
+        if page > 1:
+            parts.append(link(1, "\u00ab newest"))
+            parts.append(link(page - 1, "\u2039 newer"))
+        if page < pages:
+            parts.append(link(page + 1, "older \u203a"))
+            parts.append(link(pages, "oldest \u00bb"))
+        body.append(f'<p class=note>{" &middot; ".join(parts)}</p>')
+    elif report["total"]:
+        body.append(f'<p class=note>{report["total"]:,} matching update(s), '
+                    f'all on this page.</p>')
+
+    return _shell(
+        "Updates",
+        "What the minutely feed delivered, and which of it touched the dataset.",
         body,
     )

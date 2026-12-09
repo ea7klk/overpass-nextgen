@@ -30,7 +30,54 @@ TABLES = (
     "enrichment_queue",
     "held_root",
     "request_log",
+    "update_log",
 )
+
+# Boundaries are computed in UTC rather than in whatever timezone the session
+# happens to have: "the current week" is a question about the reader's calendar,
+# and a report that shifts by an hour when a connection option changes is worse
+# than one that is explicit about the zone it uses.
+_PERIODS_SQL = """
+WITH clock AS (
+    SELECT now() AS instant,
+           date_trunc('week',  now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS week,
+           date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS month,
+           date_trunc('year',  now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS year
+), periods AS (
+    SELECT 1 AS ord, 'Last 24 hours' AS label,
+           instant - interval '24 hours' AS started, NULL::timestamptz AS ended FROM clock
+    UNION ALL SELECT 2, 'This week, since Monday', week, NULL FROM clock
+    UNION ALL SELECT 3, 'Last week', week - interval '1 week', week FROM clock
+    UNION ALL SELECT 4, 'This month', month, NULL FROM clock
+    UNION ALL SELECT 5, 'Last month', month - interval '1 month', month FROM clock
+    UNION ALL SELECT 6, 'This year', year, NULL FROM clock
+    UNION ALL SELECT 7, 'Last year', year - interval '1 year', year FROM clock
+)
+SELECT p.ord, p.label,
+       count(u.sequence)                                   AS updates,
+       count(u.sequence) FILTER (WHERE u.new_entities > 0) AS with_new_entities,
+       coalesce(sum(u.new_entities), 0)                    AS new_entities
+  FROM periods p
+  LEFT JOIN update_log u
+         ON u.observed_at >= p.started
+        AND (p.ended IS NULL OR u.observed_at < p.ended)
+ GROUP BY p.ord, p.label
+ ORDER BY p.ord
+"""
+
+# Newest first, and only the diffs that changed something we hold: a new
+# radio-tagged entity, or an edit to an entity or dependency already stored.
+# Everything else is planet-wide noise and is counted in the table above but not
+# listed.
+_UPDATES_SQL = """
+SELECT sequence, observed_at, new_entities, updated_entities,
+       updated_dependencies, dependencies_identified, dependencies_present,
+       dependencies_fetched, count(*) OVER () AS matching
+  FROM update_log
+ WHERE new_entities > 0 OR updated_entities > 0 OR updated_dependencies > 0
+ ORDER BY sequence DESC
+ LIMIT %s OFFSET %s
+"""
 
 
 def queue_report(conn: psycopg.Connection) -> dict:
@@ -138,4 +185,58 @@ def database_report(conn: psycopg.Connection) -> dict:
         ],
         "sequence": int(row[0]) if row else None,
         "timestamp": row[1].isoformat() if row and row[1] else None,
+    }
+
+
+def updates_report(conn: psycopg.Connection, page: int = 1,
+                   per_page: int = 25) -> dict:
+    """How many updates arrived, how many carried radio edits, and which.
+
+    Two questions on one page because the second is the evidence for the first:
+    a period that reports "6 updates with new entities" is only checkable if you
+    can see the six.
+    """
+    page = max(1, int(page))
+    with conn.cursor() as cur:
+        cur.execute(_PERIODS_SQL)
+        periods = [
+            {"label": label, "updates": int(updates),
+             "with_new_entities": int(with_new),
+             "new_entities": int(entities)}
+            for _ord, label, updates, with_new, entities in cur.fetchall()
+        ]
+
+        cur.execute(_UPDATES_SQL, (per_page, (page - 1) * per_page))
+        rows = cur.fetchall()
+
+    total = int(rows[0][8]) if rows else 0
+    # The window count is only correct when the page is non-empty; an empty page
+    # past the end would otherwise report zero rather than the real total, and
+    # the pager would offer "page 1 of 1" on data it had just told you exists.
+    if not rows:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT count(*) FROM update_log
+                    WHERE new_entities > 0 OR updated_entities > 0
+                       OR updated_dependencies > 0"""
+            )
+            total = int(cur.fetchone()[0])
+
+    pages = max(1, -(-total // per_page))
+    return {
+        "periods": periods,
+        "entries": [
+            {"sequence": int(seq), "observed_at": observed.isoformat() if observed else None,
+             "new_entities": int(new_entities), "updated_entities": int(updated),
+             "updated_dependencies": int(updated_deps),
+             "dependencies_identified": int(identified),
+             "dependencies_present": int(present),
+             "dependencies_fetched": int(fetched)}
+            for (seq, observed, new_entities, updated, updated_deps,
+                 identified, present, fetched, _matching) in rows
+        ],
+        "page": page,
+        "pages": pages,
+        "per_page": per_page,
+        "total": total,
     }

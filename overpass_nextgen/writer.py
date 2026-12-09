@@ -334,6 +334,105 @@ def hold(conn: psycopg.Connection, key: str, sequence: int, error: str) -> None:
         )
 
 
+# --- update statistics ----------------------------------------------------
+
+def _update_stats(conn: psycopg.Connection, writable: list[DiffObject],
+                  root_keys: set[str], existing: set[str],
+                  payload_keys: set[str]) -> dict[str, int]:
+    """What this diff changes, counted against the state before it is written.
+
+    Two distinctions carry all of it:
+
+    * **entity vs dependency** -- a root carries the filter tag and is the reason
+      the dataset exists; everything else is there because something refers to
+      it.
+    * **new vs updated** -- whether the row was already present. An update to a
+      row we already hold is applied exactly like a new one (`upsert` is an
+      `ON CONFLICT DO UPDATE`), and until this table existed there was no record
+      that it had happened at all.
+
+    ``dependencies_*`` are asked of the entities written by this diff -- their
+    distinct references, minus any that are themselves entities here, because a
+    tagged sibling is not a dependency. Of those references:
+
+    ``identified``  how many the update needed;
+    ``present``     how many the database already held, asked *now*, because
+                    once the writes land every one of them exists and the
+                    question can no longer be answered;
+    ``fetched``     the ones obtained out of band -- written by this diff but
+                    absent from its own payload, i.e. produced by the resolver.
+
+    A reference that was neither held nor resolvable is queued instead, and the
+    worker credits it here when it is finally retrieved. So
+    ``identified = present + fetched + still queued``, and the last term is the
+    one that makes this a moving number.
+    """
+    counts = {"new_entities": 0, "updated_entities": 0,
+              "new_dependencies": 0, "updated_dependencies": 0}
+    entities: list[DiffObject] = []
+    dependencies: list[DiffObject] = []
+    for obj in writable:
+        is_entity = obj.key in root_keys
+        known = obj.key in existing
+        if is_entity:
+            entities.append(obj)
+            counts["updated_entities" if known else "new_entities"] += 1
+        else:
+            dependencies.append(obj)
+            counts["updated_dependencies" if known else "new_dependencies"] += 1
+
+    entity_keys = {o.key for o in entities}
+    needed = {r for o in entities for r in o.refs} - entity_keys
+    identified = len(needed)
+    present = identified
+    if needed:
+        present = identified - len(missing_refs(conn, sorted(needed)))
+    counts["dependencies_identified"] = identified
+    counts["dependencies_present"] = present
+    counts["dependencies_fetched"] = sum(
+        1 for o in dependencies
+        if o.key in needed and o.key not in existing and o.key not in payload_keys
+    )
+    return counts
+
+
+def _record_update(conn: psycopg.Connection, sequence: int, timestamp: str,
+                   stats: dict[str, int], deleted: int) -> None:
+    """Insert this diff's row. Called inside the write transaction, before the
+    cursor, so a rolled-back diff leaves no claim about having been applied.
+
+    ``dependencies_fetched`` is seeded with whatever this apply resolved out of
+    band, and the worker increments it afterwards as the queue drains. A retry
+    of the same sequence therefore keeps the larger of the two: writing the
+    apply-time number unconditionally would erase minutes of attribution.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO update_log
+                 (sequence, observed_at, new_entities, updated_entities,
+                  new_dependencies, updated_dependencies,
+                  dependencies_identified, dependencies_present,
+                  dependencies_fetched, deleted)
+               VALUES (%s, %s::timestamptz, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (sequence) DO UPDATE SET
+                 observed_at = EXCLUDED.observed_at,
+                 applied_at = now(),
+                 new_entities = EXCLUDED.new_entities,
+                 updated_entities = EXCLUDED.updated_entities,
+                 new_dependencies = EXCLUDED.new_dependencies,
+                 updated_dependencies = EXCLUDED.updated_dependencies,
+                 dependencies_identified = EXCLUDED.dependencies_identified,
+                 dependencies_present = EXCLUDED.dependencies_present,
+                 dependencies_fetched = GREATEST(
+                   update_log.dependencies_fetched, EXCLUDED.dependencies_fetched),
+                 deleted = EXCLUDED.deleted""",
+            (sequence, timestamp, stats["new_entities"], stats["updated_entities"],
+             stats["new_dependencies"], stats["updated_dependencies"],
+             stats["dependencies_identified"], stats["dependencies_present"],
+             stats["dependencies_fetched"], deleted),
+        )
+
+
 # --- the entry point ------------------------------------------------------
 
 def apply_diff(
@@ -401,7 +500,8 @@ def apply_diff(
     referenced_anywhere = ({r for o in candidate_roots for r in o.refs}
                            | {r for o in candidates_to_write for r in o.refs})
     from_db = sorted(referenced_anywhere - payload_keys)
-    will_exist: set[str] = (set(from_db) - set(missing_refs(conn, from_db)))
+    missing_from_db = missing_refs(conn, from_db)
+    will_exist: set[str] = (set(from_db) - set(missing_from_db))
 
     roots_unresolved: list[DiffObject] = []
 
@@ -475,6 +575,13 @@ def apply_diff(
     writable_keys = {o.key for o in writable}
     result.applied = [o.key for o in candidate_roots if o.key in writable_keys]
 
+    # Statistics for the update log, computed here because the question "was
+    # this already in the database?" only has one honest answer before the
+    # writes happen. A resolution pass is not a diff and does not get a row.
+    stats = (None if target is not None
+             else _update_stats(conn, writable, {o.key for o in candidate_roots},
+                                existing, payload_keys))
+
     # Capture what could be orphaned *before* anything is mutated: the previous
     # members of every object this diff touches. Afterwards the edge rows are
     # gone and the question is unanswerable.
@@ -498,6 +605,8 @@ def apply_diff(
         rebuild_relation_geometry(conn, rel_ids)
         if orphan_candidates is not None:
             result.collected = collect_mod.collect_candidates(conn, **orphan_candidates)
+        if stats is not None:
+            _record_update(conn, sequence, timestamp, stats, len(deleted))
         set_state(conn, sequence, timestamp)
         conn.commit()
     except Exception:

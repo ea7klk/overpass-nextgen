@@ -127,7 +127,8 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                      f'<td class=n>{row["duration_ms"]} ms</tr>')
         e.append("</table>")
 
-    e.append("<footer><a href=/queue>Queue</a> &middot; "
+    e.append("<footer><a href=/updates>Updates</a> &middot; "
+             "<a href=/queue>Queue</a> &middot; "
              "<a href=/database>Database</a> &middot; "
              "Raw data: <a href=/api/usage.json>/api/usage.json</a> &middot; "
              "<a href=/api/usage.csv>/api/usage.csv</a> (CSV export for pasting into "

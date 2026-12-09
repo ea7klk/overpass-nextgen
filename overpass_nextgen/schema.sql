@@ -101,3 +101,37 @@ CREATE TABLE IF NOT EXISTS api_slot (
 );
 INSERT INTO api_slot (id, next_at) VALUES (1, now())
 ON CONFLICT (id) DO NOTHING;
+
+-- One row per applied minutely diff: what it changed, and what it cost.
+--
+-- The point of the table is the question "what has this service actually been
+-- doing?", which neither replication_state (one row, current position) nor
+-- request_log (only outbound API calls) can answer. It records every applied
+-- sequence, including the ones that touched nothing we hold, because "how many
+-- updates arrived" is the denominator for every other number on the page.
+--
+-- Roughly 1,440 rows/day. At that rate a year is ~525k rows and tens of MB,
+-- which is less than one per mille of the dataset it describes.
+CREATE TABLE IF NOT EXISTS update_log (
+  sequence                bigint PRIMARY KEY,
+  -- Feed timestamp: when OSM published the change, not when we applied it.
+  -- A worker catching up after an outage would otherwise report a burst of
+  -- "updates" in the present that describe the past.
+  observed_at             timestamptz NOT NULL,
+  applied_at              timestamptz NOT NULL DEFAULT now(),
+  -- Roots: objects carrying the filter tag.
+  new_entities            int NOT NULL DEFAULT 0,
+  updated_entities        int NOT NULL DEFAULT 0,
+  -- Dependencies: rows present only because something refers to them.
+  new_dependencies        int NOT NULL DEFAULT 0,
+  updated_dependencies    int NOT NULL DEFAULT 0,
+  -- References carried by what this update wrote, excluding objects written in
+  -- the same update. `present` were already held; the rest are queued and
+  -- `fetched` counts them as the resolver retrieves them, which is why that
+  -- column is incremented later by the worker rather than set here.
+  dependencies_identified int NOT NULL DEFAULT 0,
+  dependencies_present    int NOT NULL DEFAULT 0,
+  dependencies_fetched    int NOT NULL DEFAULT 0,
+  deleted                 int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS update_log_observed ON update_log (observed_at DESC);

@@ -119,7 +119,25 @@ def _current_version(conn, kind: str, object_id: int) -> int | None:
 
 
 def _dequeue(conn, key: str) -> None:
+    """Remove the queue entry, and credit the update that first needed it.
+
+    One dequeued key is one dependency actually fetched. It is attributed to the
+    sequence whose diff queued it -- ``first_seen`` -- not to whatever the cursor
+    has reached by the time the resolver got round to it. Those are different
+    questions, and only the first one answers "what did this update cost?".
+
+    The update log row may not exist (a queue entry older than the table), in
+    which case the UPDATE matches nothing and says nothing. That is the right
+    outcome: inventing a row would claim an update we have no record of.
+    """
     with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE update_log
+                  SET dependencies_fetched = dependencies_fetched + 1
+                WHERE sequence = (SELECT first_seen FROM enrichment_queue
+                                   WHERE key = %s)""",
+            (key,),
+        )
         cur.execute("DELETE FROM enrichment_queue WHERE key = %s", (key,))
 
 

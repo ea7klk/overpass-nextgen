@@ -1,6 +1,20 @@
 # The database is the system of record, so it uses the Retain storage class.
 # The default `local-path` class has reclaimPolicy: Delete, and a mistaken
 # `kubectl delete pvc` must not destroy it.
+#
+# Both claims carry `helm.sh/resource-policy: keep` now that Fleet owns this
+# namespace. Removing a resource from the bundle makes Helm delete it, and the
+# two failures are not the same shape:
+#
+#   overpass-next-postgis  the PV is Retain, so the bytes survive — but the
+#                          StatefulSet would provision a *fresh, empty* volume
+#                          from the same class and come up with no schema. Data
+#                          recovered, service wrong, and nothing says so.
+#   overpass-next-state    the PV is Delete, so the diff cache and the replica
+#                          cursor go with it.
+#
+# `keep` means neither happens by accident: dropping one of these from Git
+# leaves it running until someone deletes it deliberately.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -8,6 +22,8 @@ metadata:
   namespace: radio-overpass-next
   labels:
     app.kubernetes.io/component: database
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: retained-local-path
@@ -22,6 +38,8 @@ metadata:
   namespace: radio-overpass-next
   labels:
     app.kubernetes.io/component: state
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: local-path

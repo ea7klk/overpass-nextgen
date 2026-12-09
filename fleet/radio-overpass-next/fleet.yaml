@@ -1,3 +1,11 @@
+# Adopted into Fleet on 2026-12-09. The namespace was applied by hand from this
+# directory until then; see docs/operations.md.
+#
+# `takeOwnership` is what makes adoption possible rather than destructive: Helm
+# refuses to install over resources lacking its ownership metadata, and without
+# this Fleet's first bundle would fail rather than take them over.
 defaultNamespace: radio-overpass-next
 kustomize:
   dir: .
+helm:
+  takeOwnership: true

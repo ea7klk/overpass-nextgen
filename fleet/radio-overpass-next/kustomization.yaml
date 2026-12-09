@@ -5,5 +5,8 @@ resources:
 - storage.yaml
 - configmap.yaml
 - secret.yaml
+- registry-credentials.yaml
 - workloads.yaml
 - ingressroute.yaml
+# bootstrap-job.yaml is deliberately absent: it must never be created by a
+# routine sync. Apply it by name, once, and delete it afterwards.

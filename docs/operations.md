@@ -195,6 +195,46 @@ refreshes the existing rows through `ON CONFLICT (sequence)` rather than
 duplicating them, so the history stays one row per sequence across a rebuild —
 which is the property that makes it usable as a record.
 
+### The growth graph
+
+`database_sample` holds one row per size measurement: `pg_database_size` plus a
+count over the three object tables — one size lookup and one count, measured at
+199 ms on the live database. Cheap for a worker, too expensive to run on every
+page view, so it is sampled rather than computed:
+
+| source | when | throttle |
+| --- | --- | --- |
+| `bootstrap` | once, at the end of a load | none — there is one per database |
+| `worker` | every pass of the main loop | 300 s |
+| `page` | whenever `/database` or `/api/growth.json` is read | 600 s |
+
+The throttle is applied by the same statement that inserts, so a caller in a
+tight loop costs one index probe per pass rather than a sample. Sampling from
+the page as well as the worker keeps the graph alive while the worker is stopped
+— during a bootstrap, or between a merge and a rollout — and makes each page view
+a second pair of eyes on the size.
+
+**The first point is backfilled, not sampled.** The database was populated on
+2026-12-04, four days before this table existed. Its anchor row takes the
+timestamp from the PostgreSQL data directory's creation (`pgdata/PG_VERSION`,
+2026-12-04T13:12:41Z) and the size and object count from the measured bootstrap in
+`measurements.md` §11 — 1,192 MB after VACUUM, 5,266,118 nodes + 153,802 ways +
+6,542 relations. Anything before that date is not recorded and cannot be
+recovered.
+
+Consequence for reading the graph: between two samples the line is a straight
+join, not a measurement. A line from the bootstrap to today is an average slope
+over days in which the worker replayed a backlog and then settled; it is not the
+shape of that growth. The graph becomes a description of behaviour only once
+there is a sample every few minutes, which is from 2026-12-09 onward.
+
+The chart is a server-rendered SVG, so it draws with scripting off. Zoom is
+client-side only: the page embeds the same points as JSON and a small inline
+script re-projects them for a drag-selected or wheel-zoomed window, rescaling the
+vertical axis to the window so a quiet week is visible without flattening the
+growth around it. Nothing is fetched, and the range links (`?range=7d`) work
+without the script.
+
 ### Pages
 
 Four read-only HTML pages, no JavaScript, each with a JSON twin:
@@ -204,7 +244,7 @@ Four read-only HTML pages, no JavaScript, each with a JSON twin:
 | `/dashboard` | how much OSM API traffic this has made, and whether the 10-second floor holds |
 | `/updates` | what the minutely feed delivered, how much of it touched the dataset, and what each of those updates cost |
 | `/queue` | what is waiting to be looked up, what is backing off, what is held |
-| `/database` | how large the dataset is, split into entities and their dependencies |
+| `/database` | how large the dataset is, split into entities and their dependencies, with a growth graph from first population |
 
 The query surface is documented, with its measured agreement against a real
 Overpass instance, in `docs/shim-compliance.md`.

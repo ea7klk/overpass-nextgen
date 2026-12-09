@@ -135,3 +135,23 @@ CREATE TABLE IF NOT EXISTS update_log (
   deleted                 int NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS update_log_observed ON update_log (observed_at DESC);
+
+-- Snapshots of the dataset's size over time, for the growth graph.
+--
+-- `update_log` counts what changed but cannot say how big the result is: a diff
+-- that adds a node and one that adds a relation move the door differently, and
+-- neither records the standing total. Reconstructing size from diffs would also
+-- need a starting point nobody recorded.
+--
+-- Sampling is cheap (one size lookup and one count over 6.7M rows, ~200 ms) but
+-- not free enough to do per request, so the worker writes a row every few
+-- minutes and the page reads them. `source` says where a row came from: a
+-- bootstrap measures the load it just performed; the worker measures the live
+-- database. The distinction matters when reading a graph that spans a rebuild.
+CREATE TABLE IF NOT EXISTS database_sample (
+  sampled_at timestamptz PRIMARY KEY,
+  size_bytes bigint NOT NULL,
+  objects    bigint NOT NULL,
+  source     text   NOT NULL
+);
+CREATE INDEX IF NOT EXISTS database_sample_time ON database_sample (sampled_at DESC);

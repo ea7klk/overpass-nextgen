@@ -22,6 +22,7 @@ _TABLES = (
     "request_log",
     "api_slot",
     "update_log",
+    "database_sample",
 )
 
 

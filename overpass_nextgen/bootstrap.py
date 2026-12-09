@@ -19,6 +19,7 @@ from pathlib import Path
 import psycopg
 
 from .db import apply_schema, connect, set_state
+from .inventory import record_sample
 from .writer import rebuild_geometry, rebuild_relation_geometry
 from .parse import parse_diff
 
@@ -160,6 +161,11 @@ def bootstrap(database_url: str, pbf: Path, prefix: str, force: bool = False) ->
                     cur.execute(f"DELETE FROM {table}")
             counts = load_xml(conn, filtered_xml, prefix)
             set_state(conn, sequence, timestamp)
+            # The load is the first point on the growth graph, and the only one
+            # nobody can recover later: size after a bootstrap is not derivable
+            # from anything the worker records. Unconditionally, not throttled --
+            # there is exactly one bootstrap per database.
+            record_sample(conn, "bootstrap")
             conn.commit()
     except Exception:
         conn.rollback()

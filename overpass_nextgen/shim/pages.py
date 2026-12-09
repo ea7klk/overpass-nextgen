@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 
 from .dashboard import STYLE, fmt_bytes
+from . import chart
 
 NAV = (("Usage", "/dashboard"), ("Updates", "/updates"),
        ("Queue", "/queue"), ("Database", "/database"))
@@ -147,6 +148,41 @@ def render_database(report: dict) -> str:
         body.append("</table>")
         body.append("<p class=note>Table sizes include indexes and TOAST, so "
                     "they sum to more than the database total.</p>")
+
+    growth = report.get("growth")
+    if growth is not None:
+        body.append("<h2>Growth</h2>")
+        links = []
+        for entry in growth["ranges"]:
+            current = entry["key"] == growth["range"]
+            links.append(
+                f'<a href="/database?range={esc(entry["key"])}"'
+                f'{" class=on" if current else ""}>{esc(entry["label"])}</a>')
+        body.append('<p class=ranges>Range: ' + " &middot; ".join(links) + "</p>")
+        body.append(chart.render(growth["samples"]))
+        if growth["samples"]:
+            first_size = growth["samples"][0]["size_bytes"]
+            last_size = growth["samples"][-1]["size_bytes"]
+            grew = last_size - first_size
+            body.append(
+                f'<p class=note>Over the whole period, from '
+                f'<strong>{fmt_bytes(first_size)}</strong> on '
+                f'{esc(growth["samples"][0]["sampled_at"][:16].replace("T", " "))} '
+                f'to <strong>{fmt_bytes(last_size)}</strong> now '
+                f'({grew:+,} bytes). This sentence describes the full series, not '
+                f'the zoomed window. The first point is the measured bootstrap '
+                f'load; the rest are recorded by the worker every few minutes '
+                f'and by this page whenever it is viewed. Between two samples '
+                f'the line is a straight join, not a measurement &mdash; before '
+                f'the worker began sampling there are no points, so an early '
+                f'slope is an average rather than a shape.</p>'
+            )
+        body.append(
+            "<p class=note>The vertical axis rescales when you zoom, so the shape "
+            "of a quiet week is visible without flattening the growth that "
+            "surrounds it. Sizes come from <code>pg_database_size</code>, which "
+            "includes indexes and TOAST.</p>"
+        )
 
     if report["sequence"] is not None:
         body.append(

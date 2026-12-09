@@ -23,7 +23,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from psycopg_pool import ConnectionPool
 
 from ..db import get_state
-from ..inventory import database_report, queue_report, updates_report
+from ..inventory import (database_report, growth_report, queue_report,
+                         record_sample, updates_report)
 from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
 from . import dashboard, pages
 from .compression import MIN_SIZE, choose_encoding, compress
@@ -353,6 +354,30 @@ def create_app(database_url: str) -> FastAPI:
                 return collector(conn)
         return go
 
+    def _range_key(request: Request) -> str:
+        """A range a stranger can type. Unknown means "all", not a 500."""
+        allowed = {"all", "30d", "7d", "24h"}
+        value = request.query_params.get("range", "all")
+        return value if value in allowed else "all"
+
+    def _database_with_growth(range_key: str):
+        def go():
+            with connect() as conn:
+                report = database_report(conn)
+                # Sampling here as well as in the worker keeps the graph alive
+                # while the worker is stopped -- during a bootstrap, or between a
+                # merge and a rollout -- and makes each page view a second pair
+                # of eyes on the size. The insert is throttled, so a burst of
+                # readers costs an index probe each, not a sample each.
+                try:
+                    record_sample(conn, "page", min_interval_seconds=600)
+                    conn.commit()
+                except psycopg.Error:
+                    conn.rollback()
+                report["growth"] = growth_report(conn, range_key)
+                return report
+        return go
+
     @app.get("/queue")
     async def queue_page():
         try:
@@ -362,10 +387,10 @@ def create_app(database_url: str) -> FastAPI:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
 
     @app.get("/database")
-    async def database_page():
+    async def database_page(request: Request):
         try:
             return HTMLResponse(pages.render_database(
-                await run_in_threadpool(_report(database_report))))
+                await run_in_threadpool(_database_with_growth(_range_key(request)))))
         except psycopg.Error:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
 
@@ -408,9 +433,20 @@ def create_app(database_url: str) -> FastAPI:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
 
     @app.get("/api/database.json")
-    async def database_json():
+    async def database_json(request: Request):
         try:
-            return JSONResponse(await run_in_threadpool(_report(database_report)))
+            return JSONResponse(await run_in_threadpool(
+                _database_with_growth(_range_key(request))))
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+
+    @app.get("/api/growth.json")
+    async def growth_json(request: Request):
+        def read():
+            with connect() as conn:
+                return growth_report(conn, _range_key(request))
+        try:
+            return JSONResponse(await run_in_threadpool(read))
         except psycopg.Error:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
 

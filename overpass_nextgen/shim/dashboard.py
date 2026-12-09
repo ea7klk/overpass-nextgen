@@ -31,6 +31,18 @@ td.w{white-space:nowrap}
 .empty{padding:1rem;background:#f6f8fa;border-radius:4px}
 footer{margin-top:3rem;color:#789;font-size:.85rem}
 a{color:#0645ad}
+.chart{margin:1rem 0}
+.chart svg{width:100%;height:auto;display:block;touch-action:none;cursor:crosshair}
+.chart .g{stroke:#e8edf2;stroke-width:1}
+.chart .line{fill:none;stroke:#2a6f97;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.chart .area{fill:#2a6f97;opacity:.12;stroke:none}
+.chart .ax,.chart .ay{font-size:11px;fill:#57606a;font-variant-numeric:tabular-nums}
+.chart .ay{text-anchor:end}
+.chart .dot{fill:#2a6f97}
+.chartbar{display:flex;gap:1rem;align-items:center;justify-content:space-between;margin-top:.25rem}
+.chartbar button{font:inherit;padding:.1rem .5rem;cursor:pointer}
+.ranges a{padding:0 .35rem}
+.ranges a.on{font-weight:600;text-decoration:none;color:#123}
 """
 
 

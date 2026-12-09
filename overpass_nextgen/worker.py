@@ -21,6 +21,7 @@ import psycopg
 
 from .config import Config, load_config
 from .db import apply_schema, connect, get_state
+from .inventory import record_sample
 from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
 from .limiter import DatabaseLimiter
 from .parse import parse_diff
@@ -212,6 +213,20 @@ def run(mode: str | None, config_path: Path, once: bool = False) -> int:
     )
     try:
         while True:
+            # Recorded before the work, not after: a loop that blocks on a slow
+            # diff would otherwise leave a gap in the graph exactly when
+            # something interesting is happening. Throttled inside the helper,
+            # so this costs one index probe per pass.
+            try:
+                # The statement runs whether or not it inserts, so it opens a
+                # transaction either way; commit unconditionally rather than
+                # leaving the session idle-in-transaction when throttled.
+                record_sample(conn, "worker", min_interval_seconds=300)
+                conn.commit()
+            except Exception:  # a chart is never a reason to stop ingesting
+                conn.rollback()
+                LOG.exception("could not record a size sample")
+
             did_work = False
             if mode in ("ingest", "all"):
                 try:

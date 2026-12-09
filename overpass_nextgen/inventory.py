@@ -31,6 +31,7 @@ TABLES = (
     "held_root",
     "request_log",
     "update_log",
+    "database_sample",
 )
 
 # Boundaries are computed in UTC rather than in whatever timezone the session
@@ -239,4 +240,122 @@ def updates_report(conn: psycopg.Connection, page: int = 1,
         "pages": pages,
         "per_page": per_page,
         "total": total,
+    }
+
+
+# --- growth over time -----------------------------------------------------
+
+# A sample is one size lookup plus one count over every object table. Measured
+# at 199 ms on the live database; cheap enough for the worker to take one every
+# few minutes, far too expensive to take on a page view.
+_SAMPLE_SQL = """
+INSERT INTO database_sample (sampled_at, size_bytes, objects, source)
+SELECT date_trunc('minute', now()),
+       pg_database_size(current_database()),
+       (SELECT count(*) FROM osm_node)
+     + (SELECT count(*) FROM osm_way)
+     + (SELECT count(*) FROM osm_relation),
+       %s
+ WHERE %s::int IS NULL
+    OR NOT EXISTS (
+         SELECT 1 FROM database_sample
+          WHERE sampled_at > now() - (%s::int * interval '1 second'))
+ON CONFLICT (sampled_at) DO NOTHING
+RETURNING sampled_at
+"""
+
+RANGES = (("all", "All", None), ("30d", "30 days", 30), ("7d", "7 days", 7),
+          ("24h", "24 hours", 1))
+
+
+def record_sample(conn: psycopg.Connection, source: str,
+                  min_interval_seconds: int | None = None) -> bool:
+    """Write a sample, unless one was taken recently. Returns whether it wrote.
+
+    ``min_interval_seconds`` is the throttle the worker uses: a caller running
+    in a tight loop asks every few seconds and is told no most of the time,
+    which costs one index probe. ``None`` records unconditionally -- that is
+    what a bootstrap wants, since it has just produced a state worth recording
+    exactly once.
+
+    The timestamp is truncated to the minute so two callers in the same minute
+    collide on the primary key rather than storing near-identical rows.
+    """
+    with conn.cursor() as cur:
+        cur.execute(_SAMPLE_SQL, (source, min_interval_seconds, min_interval_seconds))
+        return cur.fetchone() is not None
+
+
+def _bucket(samples: list[dict], limit: int) -> list[dict]:
+    """Thin the series to at most ``limit`` points, keeping both ends.
+
+    The ends are not negotiable. The first sample is the bootstrap load -- the
+    graph starts when the database did, and a thinning rule that dropped it
+    would silently redraw the graph from whenever the worker first happened to
+    sample. The last sample is "now".
+
+    Between them, keep the most recent value in each time slot rather than the
+    mean: between two samples the database only grew, so the newest value is the
+    honest one to draw, and averaging would invent a size the database never had.
+    """
+    if len(samples) <= limit:
+        return samples
+    if limit <= 2:
+        return [samples[0], samples[-1]]
+
+    from datetime import datetime
+
+    def parse(value: str) -> datetime:
+        return datetime.fromisoformat(value)
+
+    inner = samples[1:-1]
+    slots = limit - 2
+    first, last = parse(inner[0]["sampled_at"]), parse(inner[-1]["sampled_at"])
+    span = (last - first).total_seconds()
+    buckets: dict[int, dict] = {}
+    for sample in inner:
+        seen = (parse(sample["sampled_at"]) - first).total_seconds()
+        index = int(seen / span * slots) if span else 0
+        buckets[min(index, slots - 1)] = sample
+    return [samples[0]] + [buckets[k] for k in sorted(buckets)] + [samples[-1]]
+
+
+def growth_report(conn: psycopg.Connection, range_key: str = "all",
+                  limit: int = 240) -> dict:
+    """The samples to draw, restricted to a named range.
+
+    The range is a label rather than a timestamp so the page can offer plain
+    links instead of a date picker: `/database?range=7d` works with or without
+    JavaScript, which is the same reason every other control on these pages is
+    a link.
+    """
+    windows = {key: days for key, _label, days in RANGES}
+    days = windows.get(range_key, None)
+    with conn.cursor() as cur:
+        if days is None:
+            cur.execute(
+                """SELECT sampled_at, size_bytes, objects, source
+                     FROM database_sample ORDER BY sampled_at""")
+        else:
+            cur.execute(
+                """SELECT sampled_at, size_bytes, objects, source
+                     FROM database_sample
+                    WHERE sampled_at >= now() - (%s * interval '1 day')
+                    ORDER BY sampled_at""",
+                (days,))
+        rows = cur.fetchall()
+
+    samples = [{"sampled_at": at.isoformat(), "size_bytes": int(size),
+                "objects": int(objects), "source": source}
+               for at, size, objects, source in rows]
+    total = len(samples)
+    kept = _bucket(samples, limit)
+    return {
+        "range": range_key if range_key in windows else "all",
+        "ranges": [{"key": key, "label": label} for key, label, _ in RANGES],
+        "samples": kept,
+        "sampled": total,
+        "shown": len(kept),
+        "first": samples[0]["sampled_at"] if samples else None,
+        "last": samples[-1]["sampled_at"] if samples else None,
     }

@@ -43,15 +43,22 @@ than failing, so a Job re-applied by hand does not crashloop.
 ### In the cluster
 
 `fleet/radio-overpass-next/bootstrap-job.yaml` is deliberately absent from
-`kustomization.yaml` — a routine `kubectl apply -k` must not recreate it. To use
-it, put the extract at `source.osm.pbf` in the `overpass-next-state` volume and
-apply the Job by name:
+`kustomization.yaml`, so neither a routine Fleet sync nor a by-hand
+`kubectl apply -k` recreates it. To use it, put the extract at
+`source.osm.pbf` in the `overpass-next-state` volume and apply the Job by name:
+
+**Stop the worker through Git, not with `kubectl scale`.** Fleet owns the
+Deployment now, and any bundle change re-applies its `replicas`, so a scaled-down
+worker would come back up mid-bootstrap — writing diffs into a database that is
+being loaded — the moment an unrelated commit lands. Set `replicas: 0` on
+`overpass-next-worker` in `fleet/radio-overpass-next/workloads.yaml`, commit, and
+wait for the pod to go.
 
 ```sh
-kubectl -n radio-overpass-next scale deploy/overpass-next-worker --replicas=0
+# replicas: 0 committed for overpass-next-worker, Fleet synced, pod gone
 # copy the extract into the claim, e.g. from a helper pod
 kubectl apply -f fleet/radio-overpass-next/bootstrap-job.yaml
-kubectl -n radio-overpass-next scale deploy/overpass-next-worker --replicas=1
+# after the Job completes, commit replicas: 1 again and let Fleet apply it
 ```
 
 The Job does **not** pass `--force`, so against a non-empty database it exits 0
@@ -66,8 +73,8 @@ requested size is not enforced by any quota — measured 2026-12-06, a 1 GiB cla
 accepted a 2.0 GB file. The real constraint is free space on `/dev/md2`. Delete
 the extract afterwards.
 
-Then start the worker. It replays the diffs after the snapshot's sequence up to
-upstream head.
+Then let Fleet start the worker, as above. It replays the diffs after the
+snapshot's sequence up to upstream head.
 
 ### Expected outcome
 
@@ -92,6 +99,48 @@ psql "$DATABASE_URL" -c "SELECT sequence, timestamp FROM replication_state;"
 ```
 
 All three counts must be 0.
+
+## How this is deployed
+
+Fleet owns the namespace. The GitRepo is `ea7klk/overpass-nextgen`, registered as
+`overpass-nextgen` in the `ea7klk` Fleet workspace from
+`spainip/infra/fleet/overpass-nextgen-gitrepo.yaml`, applying
+`fleet/radio-overpass-next`.
+
+Until 2026-12-09 this stack was applied by hand with `kubectl apply -k`, which
+is exactly the shape the previous Overpass instance had before it became
+unrecoverable. Adoption was a metadata takeover, not a redeploy: the manifests
+were diffed against the live cluster first, and afterwards both PVCs had the same
+volume names and creation timestamps and every pod the same `startTime` and
+restart count. What makes it possible is `helm.takeOwnership: true` in
+`fleet.yaml` — without it Helm refuses to install over objects it did not create.
+
+Two claims carry `helm.sh/resource-policy: keep`, so removing one from the bundle
+cannot take the database with it. `overpass-next-postgis` sits on a `Retain` PV:
+the bytes would survive, but the StatefulSet would provision a fresh empty volume
+from the same class and come up with no schema — data present, service wrong.
+`overpass-next-state` sits on a `Delete` PV, so the cursor and diff cache would go
+outright.
+
+### What Fleet does and does not do here
+
+Measured on 2026-12-09, Fleet v0.16.2:
+
+- **Git changes deploy.** An annotation added to the IngressRoute in Git appeared
+  on the live object within one poll interval; removing it in a later commit
+  removed it again.
+- **Manual edits are not reverted.** `correctDrift.enabled: true` is set on this
+  GitRepo, as on every other one in the workspace, but it did not roll back a
+  label added to a Deployment or a key added to this ConfigMap in over ten
+  minutes, nor after a forced resync. The same probe on `hamradiomap` — a bundle
+  Fleet deployed from scratch, never adopted — was not reverted either, so this
+  is a property of the installation, not of the adoption.
+
+The practical consequence: Git is the source of truth for what gets *applied*,
+not a guarantee that the cluster keeps matching it. A change made with `kubectl`
+survives until the next Git-driven change to that bundle, and then stops
+surviving silently. Do not rely on drift correction to clean up after a manual
+fix; record it in Git or expect to lose it.
 
 ## Routine operation
 
@@ -272,3 +321,5 @@ Manual only, never scheduled.
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
 | delete an extract while a bootstrap is still running | the Job reads it from the claim mid-run |
 | treat a PVC's requested size as a limit | `local-path` enforces nothing; watch `df` on `/dev/md2` |
+| fix this namespace with `kubectl` and expect it to stay | drift correction is enabled but does not revert manual edits here (measured 2026-12-09); the fix silently disappears on the next Git-driven change. Commit it instead |
+| `kubectl scale` the worker for a bootstrap | the next bundle change re-applies `replicas` and starts the worker mid-load; commit `replicas: 0` |

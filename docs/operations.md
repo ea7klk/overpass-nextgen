@@ -190,6 +190,11 @@ Every diff gets a row, including ones that touched nothing we hold: they are the
 denominator for the period table. Only diffs that added a radio-tagged entity or
 changed a stored row appear in the list below it.
 
+A `bootstrap --force` does not clear this table. Replaying sequences then
+refreshes the existing rows through `ON CONFLICT (sequence)` rather than
+duplicating them, so the history stays one row per sequence across a rebuild —
+which is the property that makes it usable as a record.
+
 ### Pages
 
 Four read-only HTML pages, no JavaScript, each with a JSON twin:

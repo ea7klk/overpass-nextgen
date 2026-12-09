@@ -65,36 +65,68 @@ def test_numeric_headers_use_tabular_figures():
         assert alignment(STYLE, selector, "font-variant-numeric") == "tabular-nums", selector
 
 
-def test_every_header_cell_is_aligned_against_its_column():
-    """Structural check over rendered markup: no `th class=n` beside `td` cells.
+QUEUE = {
+    "total": 2, "due_now": 1, "retrying": 1, "held_total": 0,
+    "entries": [{"key": "relation:60", "version": 4, "first_seen": 7401100,
+                 "attempts": 0, "next_try_at": "2026-01-01T00:00:00+00:00",
+                 "last_error": None}],
+    "held": [],
+}
+
+DATABASE = {
+    "size_bytes": 1024, "size_pretty": "1.0 kB",
+    "entities": {"node": 1, "way": 2, "relation": 3, "total": 6},
+    "dependencies": {"node": 4, "way": 5, "relation": 6, "total": 15},
+    "objects_total": 21,
+    "tables": [{"name": "osm_way", "size_bytes": 512, "size_pretty": "0.5 kB"}],
+    "sequence": 7401202, "timestamp": "2026-12-04T22:14:33+00:00",
+}
+
+UPDATES = {
+    "periods": [{"label": "Last 24 hours", "updates": 1,
+                 "with_new_entities": 0, "new_entities": 0}],
+    "entries": [{"sequence": 1, "observed_at": "2026-01-01T00:00:00+00:00",
+                 "new_entities": 1, "updated_entities": 0,
+                 "updated_dependencies": 0, "dependencies_identified": 2,
+                 "dependencies_present": 1, "dependencies_fetched": 1}],
+    "page": 1, "pages": 1, "per_page": 25, "total": 1,
+}
+
+
+@pytest.mark.parametrize("name,rendered", [
+    ("queue", lambda: pages.render_queue(QUEUE)),
+    ("database", lambda: pages.render_database(DATABASE)),
+    ("updates", lambda: pages.render_updates(UPDATES)),
+])
+def test_every_header_cell_is_aligned_against_its_column(name, rendered):
+    """Structural check over rendered markup, for each page with numeric columns.
 
     Catches the reverse mistake too -- a header marked numeric above cells that
     are not, which would misalign the column the other way round.
     """
-    rendered = pages.render_updates({
-        "periods": [{"label": "Last 24 hours", "updates": 1,
-                     "with_new_entities": 0, "new_entities": 0}],
-        "entries": [{"sequence": 1, "observed_at": "2026-01-01T00:00:00+00:00",
-                     "new_entities": 1, "updated_entities": 0,
-                     "updated_dependencies": 0, "dependencies_identified": 2,
-                     "dependencies_present": 1, "dependencies_fetched": 1}],
-        "page": 1, "pages": 1, "per_page": 25, "total": 1,
-    })
-    for table in re.findall(r"<table>.*?</table>", rendered, re.S):
+    def is_numeric(attrs: str) -> bool:
+        """`class=n` exactly, not the `class=n` inside `class=note`."""
+        return re.search(r'class=["\']?n["\']?(\s|$)', attrs) is not None
+
+    html = rendered()
+    checked = 0
+    for table in re.findall(r"<table>.*?</table>", html, re.S):
         rows = re.findall(r"<tr>(.*?)</tr>", table, re.S)
         if len(rows) < 2:
             continue
         header = re.findall(r"<th([^>]*)>", rows[0])
         body = [re.findall(r"<td([^>]*)>", r) for r in rows[1:]]
         for index, attrs in enumerate(header):
-            numeric_header = "class=n" in attrs
+            numeric_header = is_numeric(attrs)
             cells = [r[index] for r in body if index < len(r)]
             if not cells:
                 continue
-            numeric_cells = all("class=n" in c for c in cells)
+            checked += 1
+            numeric_cells = all(is_numeric(c) for c in cells)
             assert numeric_header == numeric_cells, (
-                f"column {index}: header numeric={numeric_header} but cells "
-                f"numeric={numeric_cells} in table {rows[0][:80]!r}")
+                f"{name}: column {index} header numeric={numeric_header} but "
+                f"cells numeric={numeric_cells} in {rows[0][:80]!r}")
+    assert checked, f"{name}: no table columns were checked -- the fixture is empty"
 
 
 @pytest.fixture()

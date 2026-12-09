@@ -58,6 +58,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
     esc = html.escape
     total = summary["total"]["requests"]
     e = [f"<!doctype html><html lang=en><head><meta charset=utf-8>",
+         '<link rel="icon" href="/favicon.ico" sizes="any">',
          "<title>OSM API usage</title>", f"<style>{STYLE}</style></head><body>",
          "<h1>OSM API usage</h1>",
          '<p class=sub>Every outbound request from this service to '

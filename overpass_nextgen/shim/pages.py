@@ -24,6 +24,7 @@ def _shell(title: str, subtitle: str, body: list[str]) -> str:
     )
     return "".join([
         "<!doctype html><html lang=en><head><meta charset=utf-8>",
+        '<link rel="icon" href="/favicon.ico" sizes="any">',
         f"<title>{esc(title)}</title>",
         f"<style>{STYLE}</style></head><body>",
         f"<h1>{esc(title)}</h1>",

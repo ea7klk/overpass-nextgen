@@ -1,0 +1,21 @@
+The file `favicon.ico` in this directory is the OpenStreetMap logo, used
+unchanged as this service's icon.
+
+  source      https://www.openstreetmap.org/favicon.ico
+  retrieved   2026-12-09
+  sha256      bf2dfee28b5006e3ea82ef78ae7f42adc1e2024165fbd39cadc9517a7d2bd8bf
+  bytes       15,086
+  formats     3 images: 16x16, 32x32, 48x48, all 32bpp
+
+It is not original work and is not covered by this project's licence. The
+OpenStreetMap Foundation holds the trademark, and the OSM wiki files it under
+"Trademarks and logos of OpenStreetMap Foundation".
+
+Using it here is a deliberate decision by the operator of this deployment, on
+the grounds that the service exists to serve OSM data and the mark identifies
+the data rather than claiming the mark. That reasoning is worth re-examining if
+this ever becomes a public, third-party service: the OSMF trademark policy asks
+that the logo not be used in a way that suggests endorsement or that a product
+*is* OpenStreetMap. An operator who wants to avoid the question entirely can
+replace this file with any icon; nothing else references it beyond
+`/favicon.ico` and the `<link rel=icon>` in the page shells.

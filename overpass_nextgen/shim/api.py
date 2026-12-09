@@ -22,6 +22,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 
 from psycopg_pool import ConnectionPool
 
+from pathlib import Path
+
 from ..db import get_state
 from ..inventory import (database_report, growth_report, queue_report,
                          record_sample, updates_report)
@@ -178,6 +180,9 @@ class CompressionMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
+FAVICON_PATH = Path(__file__).with_name("static") / "favicon.ico"
+
+
 def create_app(database_url: str) -> FastAPI:
     app = FastAPI(title="overpass-nextgen shim")
 
@@ -206,6 +211,18 @@ def create_app(database_url: str) -> FastAPI:
     @app.on_event("shutdown")
     async def _close_pool() -> None:
         pool.close()
+
+    # The icon is read once, at startup, and held in memory: it is 15 KB and
+    # every page load asks for it. Read eagerly so a packaging mistake (the file
+    # missing from an image) fails at boot rather than as a 500 on a favicon.
+    icon_bytes = FAVICON_PATH.read_bytes()
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon():
+        # Cached hard: the bytes never change within a release, and browsers ask
+        # for this on every navigation.
+        return Response(icon_bytes, media_type="image/x-icon",
+                        headers={"Cache-Control": "public, max-age=604800"})
 
     @contextmanager
     def connect():

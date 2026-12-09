@@ -237,7 +237,8 @@ without the script.
 
 ### Pages
 
-Four read-only HTML pages, no JavaScript, each with a JSON twin:
+Four read-only HTML pages, each with a JSON twin. Scripting is optional
+everywhere except the growth graph's zoom:
 
 | Page | Answers |
 |---|---|
@@ -248,6 +249,14 @@ Four read-only HTML pages, no JavaScript, each with a JSON twin:
 
 The query surface is documented, with its measured agreement against a real
 Overpass instance, in `docs/shim-compliance.md`.
+
+All four declare `/favicon.ico`, which the shim serves from
+`overpass_nextgen/shim/static/`. The file is the OpenStreetMap logo, used
+unchanged by the operator's decision; `static/PROVENANCE.txt` records its source
+and checksum, and the OpenStreetMap Foundation holds the trademark. A test fails
+if the file changes without that record being updated. To use a different icon,
+replace the file — nothing else references it.
+
 
 ### The maps
 

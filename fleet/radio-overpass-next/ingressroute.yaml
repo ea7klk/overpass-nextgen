@@ -3,6 +3,8 @@ kind: IngressRoute
 metadata:
   name: overpass-next
   namespace: radio-overpass-next
+  annotations:
+    overpass-nextgen.spainip.es/propagation-probe: "2026-12-09T10:55Z"
 spec:
   entryPoints: [websecure]
   routes:

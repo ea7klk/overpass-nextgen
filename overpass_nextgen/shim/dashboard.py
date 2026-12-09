@@ -24,6 +24,7 @@ th{font-weight:600;color:#345}
    both for the same reason: a header is a word, a column is a set of digits. */
 th.n,td.n{text-align:right;font-variant-numeric:tabular-nums}
 th,td{vertical-align:bottom}
+td.w{white-space:nowrap}
 .big{font-size:2rem;font-weight:600}
 .good{color:#1a7f37}.warn{color:#9a6700}.note{color:#57606a;font-size:0.9em}
 .bar{background:#4a7;height:.7rem;display:block;min-width:2px}
@@ -48,7 +49,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
          "<title>OSM API usage</title>", f"<style>{STYLE}</style></head><body>",
          "<h1>OSM API usage</h1>",
          '<p class=sub>Every outbound request from this service to '
-         '<code>api.openstreetmap.org</code>, recorded as it is made.</p>"']
+         '<code>api.openstreetmap.org</code>, recorded as it is made.</p>']
 
     if total == 0:
         e.append('<p class=empty>No requests recorded yet. The worker is either '

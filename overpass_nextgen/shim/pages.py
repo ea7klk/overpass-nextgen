@@ -248,7 +248,7 @@ def render_updates(report: dict) -> str:
         for row in report["entries"]:
             body.append(
                 f'<tr><td class=n>{row["sequence"]:,}'
-                f'<td>{esc(_when(row["observed_at"]))}'
+                f'<td class=w>{esc(_when(row["observed_at"]))}'
                 f'<td class=n>{row["new_entities"]:,}'
                 f'<td class=n>{row["dependencies_identified"]:,}'
                 f'<td class=n>{row["dependencies_present"]:,}'

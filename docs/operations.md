@@ -196,6 +196,12 @@ rows wait for the next run. Lookup results older than what the database already
 holds are dropped (the worker ingests concurrently) and a root older than its
 queue version is backed off.
 
+The diff scratch directory is `planet-diffs-<starting sequence>` in the state
+volume, kept if a run fails: a retry skips files already fetched (each diff is
+also retried a few times on a transient network error), and the directory is
+removed after the planet is written. Scratch from an older range is cleaned on
+start.
+
 `osmium apply-changes` loads every change file into memory before merging, so
 the job's memory limit must hold the whole catch-up: a week of minute diffs
 decompressed to ~13 GB of XML in this dataset and needed more than 6 GiB of

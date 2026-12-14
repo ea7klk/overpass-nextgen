@@ -23,14 +23,16 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psycopg
 
-from .fetch import fetch_diff, fetch_state, latest_sequence
+from .fetch import FeedError, fetch_diff, fetch_state, latest_sequence
 from .parse import DiffObject, parse_diff
 from .writer import apply_diff
 
@@ -64,6 +66,12 @@ _ID_LETTER = {"node": "n", "way": "w", "relation": "r"}
 # take that to ~20 min. The apply-changes input order is kept by collecting the
 # futures in sequence order.
 _FETCH_CONCURRENCY = 8
+
+# A transient network failure (a TLS handshake timeout, a reset connection)
+# must not throw away a catch-up: with thousands of requests it is a certainty.
+# Each diff is retried a few times with growing pauses before giving up.
+_FETCH_ATTEMPTS = 4
+_FETCH_RETRY_SECONDS = 2
 
 
 class PlanetError(RuntimeError):
@@ -315,38 +323,67 @@ def refresh(planet: Path, base_url: str, *, workdir: Path | None = None) -> dict
 
     if workdir is not None:
         workdir.mkdir(parents=True, exist_ok=True)
+        base_dir = workdir
+    else:
+        base_dir = Path(tempfile.gettempdir())
+
+    # Named by the starting sequence and deliberately not a TemporaryDirectory:
+    # a job killed mid-fetch leaves it behind, and the next attempt reuses it —
+    # fetch_diff skips a file that is already there, so a retry after a network
+    # failure only fetches what is missing. Scratch from an older range is not
+    # useful and is removed.
+    diff_dir = base_dir / f"planet-diffs-{start}"
+    if workdir is not None:
+        for stale in workdir.glob("planet-diffs-*"):
+            if stale != diff_dir:
+                shutil.rmtree(stale, ignore_errors=True)
+    diff_dir.mkdir(parents=True, exist_ok=True)
+
     total = head - start
     LOG.info("planet refresh: applying %d diffs (%d..%d)", total, start + 1, head)
-    with tempfile.TemporaryDirectory(prefix="planet-diffs-", dir=workdir) as tmp:
-        def fetch(sequence: int) -> str:
-            dest = Path(tmp) / f"{sequence:09d}.osc"
-            fetch_diff(base_url, sequence, dest)
-            return str(dest)
 
-        files: list[str] = []
-        with ThreadPoolExecutor(max_workers=_FETCH_CONCURRENCY) as pool:
-            futures = [pool.submit(fetch, sequence)
-                       for sequence in range(start + 1, head + 1)]
-            for done, future in enumerate(futures, 1):
-                # In sequence order, so apply-changes sees oldest first.
-                files.append(future.result())
-                if done % 500 == 0:
-                    LOG.info("planet refresh: fetched %d/%d diffs", done, total)
-        replacement = planet.with_name(planet.name + ".new")
+    def fetch(sequence: int) -> str:
+        dest = diff_dir / f"{sequence:09d}.osc"
+        last: Exception | None = None
+        for attempt in range(1, _FETCH_ATTEMPTS + 1):
+            try:
+                fetch_diff(base_url, sequence, dest)
+                return str(dest)
+            except (OSError, FeedError) as exc:     # transient
+                last = exc
+                wait = _FETCH_RETRY_SECONDS * attempt
+                LOG.warning("planet refresh: diff %d failed (attempt %d/%d): %s; "
+                            "retrying in %ds", sequence, attempt, _FETCH_ATTEMPTS,
+                            exc, wait)
+                time.sleep(wait)
+        raise PlanetError(f"diff {sequence} could not be fetched: {last}")
+
+    files: list[str] = []
+    with ThreadPoolExecutor(max_workers=_FETCH_CONCURRENCY) as pool:
+        futures = [pool.submit(fetch, sequence)
+                   for sequence in range(start + 1, head + 1)]
+        for done, future in enumerate(futures, 1):
+            # In sequence order, so apply-changes sees oldest first.
+            files.append(future.result())
+            if done % 500 == 0:
+                LOG.info("planet refresh: fetched %d/%d diffs", done, total)
+
+    replacement = planet.with_name(planet.name + ".new")
+    replacement.unlink(missing_ok=True)
+    LOG.info("planet refresh: osmium apply-changes over %d change files", total)
+    proc = subprocess.run(
+        ["osmium", "apply-changes", "-f", "pbf",
+         "--output-header", f"osmosis_replication_timestamp={head_timestamp}",
+         str(planet), *files, "-o", str(replacement)],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
         replacement.unlink(missing_ok=True)
-        LOG.info("planet refresh: osmium apply-changes over %d change files", total)
-        proc = subprocess.run(
-            ["osmium", "apply-changes", "-f", "pbf",
-             "--output-header", f"osmosis_replication_timestamp={head_timestamp}",
-             str(planet), *files, "-o", str(replacement)],
-            capture_output=True, text=True)
-        if proc.returncode != 0:
-            replacement.unlink(missing_ok=True)
-            raise PlanetError(
-                f"osmium apply-changes failed ({proc.returncode}): "
-                f"{proc.stderr.strip()[:400]}")
-        replacement.replace(planet)
-        LOG.info("planet refresh: wrote %s", planet)
+        raise PlanetError(
+            f"osmium apply-changes failed ({proc.returncode}): "
+            f"{proc.stderr.strip()[:400]}")
+    replacement.replace(planet)
+    shutil.rmtree(diff_dir, ignore_errors=True)
+    LOG.info("planet refresh: wrote %s", planet)
 
     write_state(planet, head, head_timestamp)
     return {"from": start, "to": head, "diffs": head - start}

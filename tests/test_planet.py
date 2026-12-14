@@ -232,7 +232,7 @@ def test_refresh_applies_only_the_missing_diffs(monkeypatch, tmp_path):
         return type("R", (), {"returncode": 0, "stderr": "", "stdout": ""})()
 
     monkeypatch.setattr(planet_mod.subprocess, "run", fake_run)
-    summary = planet_mod.refresh(planet, "https://example/minute/")
+    summary = planet_mod.refresh(planet, "https://example/minute/", workdir=tmp_path / "work")
 
     assert sorted(fetched) == [101, 102, 103]
     assert summary == {"from": 100, "to": 103, "diffs": 3}
@@ -251,6 +251,8 @@ def test_refresh_applies_only_the_missing_diffs(monkeypatch, tmp_path):
             "osmosis_replication_timestamp=2026-12-01T00:04:00Z") in zip(calls[0], calls[0][1:])
     assert planet.read_bytes() == b"NEWPLANET"
     assert planet_mod.read_state(planet)["sequence"] == 103
+    # the scratch diff directory is removed once the planet is written
+    assert not list((tmp_path / "work").glob("planet-diffs-*"))
 
 
 @needs_planet
@@ -284,13 +286,107 @@ def test_refresh_runs_osmium_for_real(monkeypatch, tmp_path):
     monkeypatch.setattr(planet_mod, "fetch_state",
                         lambda base, seq: type("S", (), {"timestamp": "2026-12-01T00:01:00Z"})())
 
-    summary = planet_mod.refresh(planet, "https://example/minute/")
+    summary = planet_mod.refresh(planet, "https://example/minute/", workdir=tmp_path / "work")
     assert summary == {"from": 100, "to": 101, "diffs": 1}
     assert planet_mod.read_state(planet)["sequence"] == 101
     assert planet_mod.header_timestamp(planet) == "2026-12-01T00:01:00Z"
 
     objects = planet_mod.lookup(planet, ["node:6588388841"], tmp_path / "out.osm")
     assert {o.key: o.version for o in objects}["node:6588388841"] == 4
+
+
+def test_refresh_retries_a_transient_fetch_failure(monkeypatch, tmp_path):
+    """One TLS timeout must not throw away a catch-up of thousands of diffs."""
+    planet = tmp_path / "planet.osm.pbf"
+    planet.write_bytes(b"PLANET")
+    planet_mod.mark_ready(planet)
+    planet_mod.write_state(planet, 100, "2026-12-01T00:00:00Z")
+
+    attempts = []
+    monkeypatch.setattr(planet_mod, "latest_sequence", lambda base: 102)
+    monkeypatch.setattr(planet_mod, "fetch_state",
+                        lambda base, seq: type("S", (), {"timestamp": "2026-12-01T00:03:00Z"})())
+    monkeypatch.setattr(planet_mod, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})())
+
+    def flaky_fetch_diff(base, seq, dest, timeout=30):
+        attempts.append(seq)
+        if seq == 102 and attempts.count(102) == 1:
+            raise OSError("handshake operation timed out")
+        Path(dest).write_text("x")
+        return Path(dest)
+
+    monkeypatch.setattr(planet_mod, "fetch_diff", flaky_fetch_diff)
+    monkeypatch.setattr(planet_mod.subprocess, "run", lambda cmd, **kw: (
+        Path(cmd[cmd.index("-o") + 1]).write_bytes(b"NEWPLANET"),
+        type("R", (), {"returncode": 0, "stderr": "", "stdout": ""})())[1])
+
+    summary = planet_mod.refresh(planet, "https://example/minute/", workdir=tmp_path / "work")
+    assert summary == {"from": 100, "to": 102, "diffs": 2}
+    assert attempts.count(102) == 2 and attempts.count(101) == 1
+
+
+def test_refresh_gives_up_after_the_configured_attempts(monkeypatch, tmp_path):
+    planet = tmp_path / "planet.osm.pbf"
+    planet.write_bytes(b"PLANET")
+    planet_mod.mark_ready(planet)
+    planet_mod.write_state(planet, 100, "2026-12-01T00:00:00Z")
+    monkeypatch.setattr(planet_mod, "latest_sequence", lambda base: 101)
+    monkeypatch.setattr(planet_mod, "fetch_state",
+                        lambda base, seq: type("S", (), {"timestamp": "2026-12-01T00:01:00Z"})())
+    monkeypatch.setattr(planet_mod, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})())
+
+    calls = []
+
+    def always_fails(base, seq, dest, timeout=30):
+        calls.append(seq)
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(planet_mod, "fetch_diff", always_fails)
+    with pytest.raises(planet_mod.PlanetError, match="could not be fetched"):
+        planet_mod.refresh(planet, "https://example/minute/", workdir=tmp_path / "work")
+    assert len(calls) == planet_mod._FETCH_ATTEMPTS
+    # the planet and its recorded sequence are untouched
+    assert planet.read_bytes() == b"PLANET"
+    assert planet_mod.read_state(planet)["sequence"] == 100
+
+
+def test_refresh_resumes_from_the_leftover_diff_directory(monkeypatch, tmp_path):
+    """A previous attempt's fetched files are reused, not downloaded again."""
+    planet = tmp_path / "planet.osm.pbf"
+    planet.write_bytes(b"PLANET")
+    planet_mod.mark_ready(planet)
+    planet_mod.write_state(planet, 100, "2026-12-01T00:00:00Z")
+
+    work = tmp_path / "work"
+    leftover = work / "planet-diffs-100"
+    leftover.mkdir(parents=True)
+    (leftover / "000000102.osc").write_text("already fetched")
+    stale = work / "planet-diffs-50"
+    stale.mkdir()
+    (stale / "000000051.osc").write_text("old range")
+
+    fetched = []
+    monkeypatch.setattr(planet_mod, "latest_sequence", lambda base: 103)
+    monkeypatch.setattr(planet_mod, "fetch_state",
+                        lambda base, seq: type("S", (), {"timestamp": "2026-12-01T00:04:00Z"})())
+
+    def caching_fetch_diff(base, seq, dest, timeout=30):
+        # what the real fetch_diff does: a present, non-empty file is kept
+        if Path(dest).exists() and Path(dest).stat().st_size > 0:
+            return Path(dest)
+        fetched.append(seq)
+        Path(dest).write_text("x")
+        return Path(dest)
+
+    monkeypatch.setattr(planet_mod, "fetch_diff", caching_fetch_diff)
+    monkeypatch.setattr(planet_mod.subprocess, "run", lambda cmd, **kw: (
+        Path(cmd[cmd.index("-o") + 1]).write_bytes(b"NEWPLANET"),
+        type("R", (), {"returncode": 0, "stderr": "", "stdout": ""})())[1])
+
+    summary = planet_mod.refresh(planet, "https://example/minute/", workdir=work)
+    assert summary == {"from": 100, "to": 103, "diffs": 3}
+    assert sorted(fetched) == [101, 103], "the already-fetched 102 was re-downloaded"
+    assert not stale.exists(), "scratch from an older range was left behind"
 
 
 def test_refresh_is_a_no_op_when_the_planet_is_current(monkeypatch, tmp_path):

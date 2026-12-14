@@ -4,10 +4,11 @@ Every request passes through one shared ``SpacedLimiter``, never around it. The
 limiter is installed on the transport so no call site can bypass it, including
 retries.
 
-Policy position (docs/policy-compliance.md §3): the API is not sanctioned for
-read-only use; the project proceeds at this volume with a 10-second floor and
-sends the OWG email before the first production run. That email is tracked as
-GitHub issue #9 and is not satisfied by this code existing.
+Policy position (docs/policy-compliance.md §3): the OSM Foundation declined
+the read-only API request, and the project owner directed the resolver back on
+with randomised 1-4 minute spacing against that refusal. The OWG email was sent;
+it is tracked as GitHub issue #9. This is an accepted risk, not a finding of
+compliance.
 """
 
 from __future__ import annotations

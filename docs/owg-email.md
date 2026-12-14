@@ -1,9 +1,12 @@
 # Email to the OSMF Operations Working Group
 
 Status: **sent; the reply was a refusal (2026-12-14).** The OSM Foundation denied
-the read-only API use. The resolver is stopped (`WORKER_MODE=ingest`); the
-decision was reversed. See `docs/policy-compliance.md` §3 and GitHub issue #9.
-The text below is kept as sent.
+the read-only API use. The resolver was stopped, then the project owner
+directed it back on the same day with randomized 1–4 minute request spacing
+(`WORKER_MODE=all`). This is an owner decision against the refusal, not
+compliance. See `docs/policy-compliance.md` §3 and GitHub issue #9. The text
+below is kept as sent (its "10 seconds" is the spacing proposed at the time;
+the current rule is random 60–240 s).
 
 ---
 

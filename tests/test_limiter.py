@@ -139,3 +139,99 @@ def test_reservation_does_not_commit_the_callers_work(slot_db):
                 cur.execute("SELECT count(*) FROM held_root WHERE key = 'relation:1'")
                 assert cur.fetchone()[0] == 0, "the caller's work must still be pending"
         caller.rollback()
+
+
+# --- randomised spacing between a minimum and a maximum ------------------
+#
+# The owner asked for at least one minute and at most four between request
+# starts, drawn randomly so the spacing does not form a detectable cadence.
+# These tests pin the bounds and the variation.
+
+class _FixedRng:
+    """Yields a scripted sequence of uniform draws and records the bounds."""
+
+    def __init__(self, values):
+        self._values = list(values)
+        self.calls = []
+
+    def uniform(self, low, high):
+        self.calls.append((low, high))
+        return self._values.pop(0)
+
+
+def test_spaced_limiter_draws_within_the_random_range():
+    rng = _FixedRng([60.0, 105.0, 195.0, 240.0])
+    now = [0.0]
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        now[0] += s
+
+    lim = SpacedLimiter(60.0, clock=lambda: now[0], sleep=sleep,
+                        max_interval=240.0, rng=rng)
+    lim.acquire()                       # t=0, no wait
+    for _ in range(3):
+        lim.acquire()
+    assert rng.calls == [(60.0, 240.0)] * 4
+    assert slept == [
+        pytest.approx(60.0, abs=1e-6),
+        pytest.approx(105.0, abs=1e-6),
+        pytest.approx(195.0, abs=1e-6),
+    ]
+
+
+def test_random_draws_are_not_a_fixed_cadence():
+    import random
+    lim = SpacedLimiter(60.0, clock=lambda: 0.0, sleep=lambda s: None,
+                        max_interval=240.0, rng=random.Random(7))
+    draws = [lim._draw() for _ in range(20)]
+    assert all(60.0 <= d <= 240.0 for d in draws), draws
+    assert len(set(round(d, 3) for d in draws)) > 10, draws
+
+
+def test_randomised_minimum_is_never_undercut_under_contention():
+    interval, upper = 0.05, 0.2
+    starts = []
+    lock = threading.Lock()
+    lim = SpacedLimiter(interval, max_interval=upper)
+    def worker():
+        lim.acquire()
+        with lock:
+            starts.append(time.monotonic())
+    threads = [threading.Thread(target=worker) for _ in range(5)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    starts.sort()
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert min(gaps) >= interval * 0.95, gaps
+    assert max(gaps) <= upper * 1.5, gaps
+
+
+def test_database_limiter_spacing_is_randomised_within_bounds(slot_db):
+    import random
+    with slot_db.cursor() as cur:
+        cur.execute("UPDATE api_slot SET next_at = now() - interval '1 hour'")
+    slot_db.commit()
+
+    lim = _make(slot_db, interval=60.0, sleep=lambda s: None)
+    lim._rng = random.Random(11)
+    lim.max_interval = 240.0
+    waits = [lim.acquire()]              # idle slot collapses to now
+    for _ in range(6):
+        waits.append(lim.acquire())
+    gaps = [b - a for a, b in zip(waits, waits[1:])]
+    assert all(60.0 - 0.5 <= g <= 240.0 + 0.5 for g in gaps), gaps
+    assert len(set(round(g, 1) for g in gaps)) > 1, "gaps must not repeat in lockstep"
+
+
+def test_database_limiter_bounds_include_the_scheduling_margin(slot_db):
+    lim = _make(slot_db, interval=60.0, sleep=lambda s: None)
+    lim.max_interval = 240.0
+    rng = _FixedRng([60.0, 239.95, 150.0])
+    lim._rng = rng
+    steps = [lim._draw_step() for _ in range(3)]
+    assert steps[0] == pytest.approx(60.05, abs=1e-6)
+    assert steps[1] == pytest.approx(240.0, abs=1e-6)
+    assert steps[2] == pytest.approx(150.05, abs=1e-6)
+    assert rng.calls == [(60.0, 239.95)] * 3

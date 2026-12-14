@@ -96,5 +96,5 @@ def test_dashboard_answers_whether_the_floor_holds_now(conn):
         r = c.get("/dashboard")
     assert r.status_code == 200
     assert "Since the last gap below the floor" in r.text
-    assert "in line with the 10-second floor" in r.text, "current behaviour is compliant"
+    assert "in line with the 60-second floor" in r.text, "current behaviour is compliant"
     assert "1 below the floor" in r.text, "the historical breach stays on the record"

@@ -10,7 +10,7 @@ The ordering rules, none of which are optional:
    order, in the same transaction;
 4. the cursor advances in the same transaction as the data.
 
-Rule 2 is why resolution lives outside this module: a 10-second request floor
+Rule 2 is why resolution lives outside this module: multi-minute request spacing
 (docs/policy-compliance.md) cannot be honoured from inside a write transaction.
 """
 

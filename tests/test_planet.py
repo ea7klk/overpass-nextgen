@@ -450,7 +450,8 @@ def _job_config(tmp_path, planet):
         "osm_api_base": "https://example.invalid/api/0.6",
         "osm_api_user_agent": "test",
         "osm_api_referer": "https://example.org",
-        "request_interval_seconds": 10,
+        "request_interval_min_seconds": 60,
+        "request_interval_max_seconds": 240,
     }))
     return path
 

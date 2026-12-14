@@ -83,7 +83,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                      f'<td class=n>{fmt_bytes(w["bytes"])}<td class=n>{latency}</tr>')
         e.append("</table>")
 
-        floor = summary.get("floor_seconds", 10.0)
+        floor = summary.get("floor_seconds", 60.0)
         gaps = summary.get("gaps") or {}
 
         def line(label, stats, verdict_too):
@@ -151,7 +151,8 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
              "<a href=/database>Database</a> &middot; "
              "Raw data: <a href=/api/usage.json>/api/usage.json</a> &middot; "
              "<a href=/api/usage.csv>/api/usage.csv</a> (CSV export for pasting into "
-             "correspondence). Requests are spaced at least 10 seconds apart by "
-             "design; see the policy notes in the project repository.</footer>")
+             "correspondence). Requests are spaced randomly between 1 and 4 "
+             "minutes apart by design; see the policy notes in the project "
+             "repository.</footer>")
     e.append("</body></html>")
     return "".join(e)

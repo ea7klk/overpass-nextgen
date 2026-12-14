@@ -21,7 +21,6 @@ REQUIRED = (
     "osm_api_base",
     "osm_api_user_agent",
     "osm_api_referer",
-    "request_interval_seconds",
 )
 
 DEFAULTS: dict[str, Any] = {
@@ -35,9 +34,14 @@ DEFAULTS: dict[str, Any] = {
     "shim_max_bbox_area_km2": 50_000_000,
     "shim_max_elements": 4000,
     "planet_path": "/var/lib/overpass-next/planet/planet.osm.pbf",
+    "request_interval_min_seconds": 60.0,
+    "request_interval_max_seconds": 240.0,
 }
 
-MIN_INTERVAL_SECONDS = 10.0
+# Request spacing is a random draw from [min, max]. The owner asked for at
+# least one minute and at most four between requests, with no fixed cadence.
+MIN_INTERVAL_SECONDS = 60.0
+MAX_INTERVAL_SECONDS = 240.0
 MAX_CONNECTIONS = 2
 
 
@@ -54,7 +58,8 @@ class Config:
     osm_api_base: str
     osm_api_user_agent: str
     osm_api_referer: str
-    request_interval_seconds: float
+    request_interval_min_seconds: float = 60.0
+    request_interval_max_seconds: float = 240.0
     osm_api_max_connections: int = 2
     osm_api_batch_size: int = 500
     max_resolve_depth: int = 4
@@ -89,14 +94,31 @@ def _validate(raw: dict[str, Any]) -> list[str]:
             f"(OSM policy caps download threads at 2), got {conns!r}"
         )
 
-    interval = raw.get("request_interval_seconds")
-    if interval is not None:
-        if not isinstance(interval, (int, float)) or isinstance(interval, bool):
-            errors.append("request_interval_seconds must be a number")
-        elif interval < MIN_INTERVAL_SECONDS:
+    low = raw.get("request_interval_min_seconds",
+                  DEFAULTS["request_interval_min_seconds"])
+    high = raw.get("request_interval_max_seconds",
+                   DEFAULTS["request_interval_max_seconds"])
+    low_ok = isinstance(low, (int, float)) and not isinstance(low, bool)
+    high_ok = isinstance(high, (int, float)) and not isinstance(high, bool)
+    if not low_ok:
+        errors.append("request_interval_min_seconds must be a number")
+    if not high_ok:
+        errors.append("request_interval_max_seconds must be a number")
+    if low_ok and high_ok:
+        if low < MIN_INTERVAL_SECONDS:
             errors.append(
-                f"request_interval_seconds must be >= {MIN_INTERVAL_SECONDS:g}; "
-                f"the 10 s floor is the project's standing mitigation, got {interval!r}"
+                f"request_interval_min_seconds must be >= {MIN_INTERVAL_SECONDS:g}; "
+                f"one minute is the owner's lower bound, got {low!r}"
+            )
+        if high > MAX_INTERVAL_SECONDS:
+            errors.append(
+                f"request_interval_max_seconds must be <= {MAX_INTERVAL_SECONDS:g}; "
+                f"four minutes is the owner's upper bound, got {high!r}"
+            )
+        if high < low:
+            errors.append(
+                f"request_interval_max_seconds ({high!r}) must be >= "
+                f"request_interval_min_seconds ({low!r})"
             )
 
     batch = raw.get("osm_api_batch_size", DEFAULTS["osm_api_batch_size"])
@@ -137,6 +159,7 @@ def load_config(path: Path | str) -> Config:
     values = {**DEFAULTS, **{k: v for k, v in raw.items() if k in Config.__dataclass_fields__}}
     values["state_dir"] = Path(values["state_dir"])
     values["planet_path"] = Path(values["planet_path"])
-    values["request_interval_seconds"] = float(values["request_interval_seconds"])
+    values["request_interval_min_seconds"] = float(values["request_interval_min_seconds"])
+    values["request_interval_max_seconds"] = float(values["request_interval_max_seconds"])
     extra = {k: v for k, v in raw.items() if k not in Config.__dataclass_fields__}
     return Config(**values, extra=extra)

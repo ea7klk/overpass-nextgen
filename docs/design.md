@@ -162,7 +162,7 @@ CREATE TABLE replication_state (
   timestamp timestamptz NOT NULL
 );
 
--- roots awaiting enrichment; the resolver drains this at >= 10 s per request
+-- roots awaiting enrichment; the resolver drains this at random 60-240 s per request
 CREATE TABLE enrichment_queue (
   key         text PRIMARY KEY,          -- 'way:123'
   version     int  NOT NULL,
@@ -346,22 +346,23 @@ the earlier design.
 
 ### RESOLVE — OSM API, decoupled from the write path
 
-> **Superseded 2026-12-14/15.** The OSM Foundation refused read-only API use
-> (`policy-compliance.md` §3), so the API resolver is no longer deployed. The
-> queue is answered from a local full planet PBF with `osmium getid -r` by the
-> `overpass-next-planet` CronJob — same queue, same writer path, same "one
-> transaction per root" split described below; only the source changed. See
-> [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) and
-> [`operations.md`](operations.md#the-planet-resolver). The section below is kept
-> as the design that was built and run until then.
+> **Status 2026-12-14.** The OSM Foundation refused read-only API use
+> (`policy-compliance.md` §3). A planet-PBF resolver was built and briefly
+> deployed that day, then removed when the project owner directed the API
+> resolver back on against the refusal, with spacing drawn randomly from 1 to
+> 4 minutes (60–240 s) instead of the fixed 10-second floor. The component
+> below is the API resolver as deployed; read "10 seconds" as the historical
+> floor and 60–240 s random as the current spacing. The planet PBF, its PVC and
+> PV and its CronJob were deleted; see
+> [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md).
 
 External Overpass is excluded: measured HTTP 502 "at capacity" repeatedly, and
 its own error page directs automated users elsewhere.
 
 **Policy position.** The API Usage Policy says the editing API is "not for
-read-only purposes or projects". The project owner has decided to proceed anyway
-at this volume, with a 10-second request floor and an email to the OWG accepting
-that this is an accepted risk rather than a sanctioned use. See
+read-only purposes or projects", and the OSM Foundation declined the project's
+request. The project owner has directed continued use anyway at this volume,
+with randomised 1–4 minute spacing. See
 [`policy-compliance.md`](policy-compliance.md) §3. Do not describe it as
 compliant anywhere.
 
@@ -373,21 +374,21 @@ compliant anywhere.
 
 #### Why resolution must not run inside the write transaction
 
-A hard minimum of **10 seconds between request starts** changes the structure.
-If resolution happened inline:
+A hard minimum of **60 seconds (randomized up to 4 minutes) between request
+starts** changes the structure. If resolution happened inline:
 
-- a transaction would stay open for 10-30 seconds, holding a snapshot and
-  blocking autovacuum;
+- a transaction would stay open for minutes, holding a snapshot and blocking
+  autovacuum;
 - the cursor would stall behind a third party's latency;
-- a diff needing three lookups would occupy the writer for half a minute while
-  more diffs arrive.
+- a diff needing three lookups would occupy the writer for a quarter of an hour
+  while more diffs arrive.
 
 So resolution is moved out of the transaction entirely:
 
 ```
 ingest (per diff)                      resolver (own loop)
   parse, TEST                            claim next queued root
-  roots needing work -> queue            wait for a 10 s slot
+  roots needing work -> queue            wait for a 60-240 s slot
   roots already complete -> write        fetch, verify closure
   advance cursor                         write root + collect, one transaction
 ```
@@ -457,7 +458,7 @@ sleeping outside the lock without reserving lets several callers wake at once.
 
 Descriptive `User-Agent` with version and contact URL (missing → HTTP 406), a
 `Referer` identifying the project, at most 2 concurrent connections (redundant
-at 10 s spacing, kept as a guard), batches of 500 (measured URI ceiling ~725;
+at multi-minute spacing, kept as a guard), batches of 500 (measured URI ceiling ~725;
 1000 → HTTP 414), backoff honouring `Retry-After`, no writes of any kind.
 
 At ~2-7 requests/day this is negligible load.

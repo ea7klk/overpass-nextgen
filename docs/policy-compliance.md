@@ -12,8 +12,8 @@ design. That finding is §3.
 
 | service | what we use it for | governing policy |
 | --- | --- | --- |
-| `planet.openstreetmap.org` | bootstrap PBF, minutely diffs, the planet PBF used as the dependency source | OSMF Terms of Use; "download service" is the sanctioned bulk path |
-| `api.openstreetmap.org/api/0.6` | enrichment lookups — **retired 2026-12-14** | **API Usage Policy** |
+| `planet.openstreetmap.org` | bootstrap PBF, minutely diffs | OSMF Terms of Use; "download service" is the sanctioned bulk path |
+| `api.openstreetmap.org/api/0.6` | enrichment lookups — **in use at owner direction** | **API Usage Policy** |
 | any Overpass instance | nothing (excluded) | Overpass has its own limitations |
 
 The API Usage Policy is explicit that it covers the **editing API**:
@@ -82,25 +82,31 @@ users to the download service.
 
 ### Outcome: the request was declined (2026-12-14)
 
-**The OSM Foundation denied the use of the API.** The accepted-risk decision
-below is reversed and the resolver is switched off: the worker runs
-`WORKER_MODE=ingest` and applies minutely diffs only.
+**The OSM Foundation denied the use of the API.** The position below was
+reversed that morning: the resolver was switched off (`WORKER_MODE=ingest`) and
+the queue stopped being answered.
+
+Later the same day the project owner directed the resolver back on, against
+that refusal, with a new spacing rule: **requests start at random gaps between
+one and four minutes (60–240 seconds), globally, with no fixed cadence**. This
+is an owner decision to use the API despite the Foundation's refusal and the
+policy sentence above; it is **not** a finding that the use is sanctioned or
+compliant. The request is still identified by the configured `User-Agent` and
+`Referer`, and every request is still recorded in `request_log` and shown on
+`/dashboard`. Randomising the interval hides a mechanical cadence; it does not
+change what the policy says.
 
 What that means in the running system:
 
-- no request goes to `api.openstreetmap.org` any more. The last was on
-  2026-12-14 at 09:36 UTC; 286 in total, all recorded in `request_log` and
-  shown on `/dashboard`;
-- a radio-tagged object whose references the diffs do not carry is no longer
-  fetched from the API. The writer holds the root — it is never written
-  incomplete — and the reference waits in `enrichment_queue`;
-- since 2026-12-14 the queue is answered from a local full planet PBF with
-  `osmium`, the bulk path the policy directs heavy users to — the
-  `overpass-next-planet` CronJob and `overpass_nextgen/planet.py`. The only
-  outbound traffic is `planet.openstreetmap.org` (the planet download and the
-  minute replication feed); no request goes to `api.openstreetmap.org`;
-- the options that remain are in §4; what was built is at the end of
-  [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md).
+- the worker runs `WORKER_MODE=all`: minutely diffs are applied and the
+  enrichment queue is drained through the API at random 60–240 second gaps;
+- a radio-tagged object whose references the diffs do not carry is resolved
+  from the API; the writer still holds the root rather than writing it
+  incomplete if resolution fails, and missing references are backed off;
+- a full planet PBF resolver (the bulk path) was built and briefly deployed on
+  2026-12-14, then decommissioned the same day: the planet file, its PVC and PV
+  and the `overpass-next-planet` CronJob were deleted;
+- the options that remain if the API is refused again are in §4.
 
 ### The position while the answer was pending (2026-12-04) — superseded
 
@@ -111,8 +117,9 @@ The reasoning, recorded so it can be re-examined:
 
 - the volume is ~2-7 requests/day, which cannot plausibly affect the service
   level for other users — the policy's own concern;
-- requests are spaced by a **hard minimum interval of 10 seconds**, so even a
-  pathological burst is capped at 6 requests/minute;
+- requests were spaced by a hard minimum interval of 10 seconds (since
+  2026-12-14: random 60–240 second gaps), so a pathological burst is capped at
+  60 requests/hour;
 - every request carries an identifying `User-Agent` with a contact address and a
   `Referer`, so the traffic is attributable to a reachable operator;
 - backoff honours `Retry-After`; there are no tight retry loops;
@@ -126,28 +133,40 @@ this decision is reversed.
 kept in [`owg-email.md`](owg-email.md); the exchange is recorded in GitHub
 issue #9, which is closed.
 
-### Why the 10-second interval
+### Why the randomized 1–4 minute interval
 
 The policy sets no numeric rate limit, so the interval is our own conservative
-choice, not a compliance threshold. It is chosen so that:
+choice, not a compliance threshold. Until 2026-12-14 it was a fixed 10-second
+floor. On 2026-12-14 the owner changed it to a uniform random draw between 60
+and 240 seconds, so the spacing does not have a fixed cadence, while keeping a
+hard minimum of one minute. Validation rejects a minimum below 60 s or a
+maximum above 240 s.
 
-- throughput is bounded regardless of queue depth or a bug in the caller;
+What it guarantees:
+
+- **no two request starts closer than 60 seconds**, globally, even under
+  contention or across workers;
+- the gap is **at most 4 minutes** and varies from draw to draw;
+- no credit banking — a long idle period does not buy a burst afterwards;
 - with ~110 ms response times only one request is ever in flight, so the
-  "maximum of 2 download threads" allowance is never approached;
-- the visible load is indistinguishable from an occasional human query.
+  "maximum of 2 download threads" allowance is never approached.
 
-The limiter is tested for two properties (`docs/measurements.md` §14):
+The limiter is tested for these properties (`tests/test_limiter.py`):
 
-1. **no two request starts closer than the interval**, including when several
-   callers contend;
-2. **no credit banking** — a long idle period does not buy a burst afterwards.
+1. no two starts closer than the minimum, including when several callers
+   contend;
+2. the gap is drawn within [60, 240] and repeated draws are not a fixed
+   cadence;
+3. no credit banking after an idle period.
 
-Property 2 is the one that is usually missed. A naive token bucket accumulates
+Property 3 is the one that is usually missed. A naive token bucket accumulates
 credits and releases a burst after idleness; that is the worst possible behaviour
 for a shared service.
 
-The limiter must be **process-global and shared**, not per-worker. Two workers
-each spacing 10 seconds would produce a 5-second effective interval.
+The limiter must be **process-global and shared**, not per-worker. The slot is
+a row in the database (`api_slot`), reserved by a single atomic UPDATE. Two
+workers each choosing their own gap would halve the effective minimum, which is
+how 0.3 s gaps once got into the log.
 
 ## 4. Fallbacks if the API is not available
 
@@ -157,7 +176,7 @@ use, which is why §3 comes first.
 | option | cost | downside |
 | --- | --- | --- |
 | **Ask OWG** | an email | **declined, 2026-12-14** — §3 |
-| **Full planet PBF + osmium** — keep a planet PBF, resolve missing refs with `osmium getid -r`, batched | 96 GB disk; ~35 min per batched update; ~15 min per scan | **in service since 2026-12-14** — `overpass-next-planet` CronJob, every 6 h, only when a queue entry is due; a PBF cannot be updated minutely, so refresh and lookup are batched; [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) |
+| **Full planet PBF + osmium** — keep a planet PBF, resolve missing refs with `osmium getid -r`, batched | 96 GB disk; ~35 min per batched update; ~15 min per scan | built and briefly deployed 2026-12-14, then **removed the same day** (file, PVC, PV, CronJob deleted); [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) |
 | **Keep more local state** — retain a rolling diff window so recent objects are always local | tens of MB | does not help for objects last changed years ago |
 | **Local Overpass instance** fed from the same diffs | we already run one | see §5; it cannot be kept filtered *and* complete cheaply |
 | **Another provider**, per the policy's "Alternative Data Providers" list | varies | new dependency, likely commercial terms |
@@ -218,27 +237,29 @@ a worker that sends nothing is less identifiable than one that sends its project
 page. Document the choice in the resolver code so a future reader does not
 "clean up" the header as unused.
 
-### Request spacing — 10 seconds minimum
+### Request spacing — random 1 to 4 minutes
 
-**At most one request may start per 10 seconds, globally.**
+**At most one request starts per random gap in [60, 240] seconds, globally.**
 
-- Enforced by a shared limiter, not per worker. Two workers each spacing 10 s
-  would give a 5 s effective interval, which is not what was decided.
+- Enforced by a shared limiter, not per worker. The slot lives in `api_slot`
+  and is reserved atomically; two workers cannot undercut the minimum.
 - The spacing applies to request **starts**, not completions.
 - No credit banking: after an idle hour the next request goes immediately, and
-  the one after it waits the full 10 s. A token bucket that accumulates credit
-  would release a burst — the opposite of the intent.
-- Because 10 s is far longer than the ~110 ms response time, only one request is
-  ever in flight. The 2-connection allowance below is therefore never approached
-  in practice, but the semaphore stays as a guard.
+  the one after it waits the next random gap. A token bucket that accumulates
+  credit would release a burst — the opposite of the intent.
+- Because 60–240 s is far longer than the ~110 ms response time, only one
+  request is ever in flight. The 2-connection allowance below is therefore
+  never approached in practice, but the semaphore stays as a guard.
+- The draw is uniform and independent per slot; no fixed cadence.
 
 This is a project decision, not a policy requirement — the policy documents no
-numeric limit. It is chosen to make the load unambiguously negligible.
+numeric limit. It was a fixed 10 s floor until 2026-12-14, when the owner
+replaced it with the randomized 60–240 s window.
 
 ### Concurrency
 
 Maximum **2** connections, as a hard guard. Enforce with a semaphore in the HTTP
-client, not by convention. Assert it in a test. With 10-second spacing this is
+client, not by convention. Assert it in a test. With 60–240-second spacing this is
 redundant in practice and exists so that a future change to the interval cannot
 silently exceed the documented allowance.
 
@@ -268,11 +289,14 @@ client becomes a problem.
 Run through this before issue 03 is closed and again before cutover (issue 08).
 
 - [x] OWG email sent; the answer was **declined** (2026-12-14), recorded in
-      issue #9 and in §3. The decision was reversed and the resolver stopped
+      issue #9 and in §3. The owner directed the resolver back on against the
+      refusal with randomized 1–4 minute spacing
 - [ ] `User-Agent` includes application name, version, and a contact URL
 - [ ] `Referer` set to the project URL, with a comment explaining why
-- [ ] Shared limiter enforces >= 10 s between request starts, process-global
-- [ ] Test asserts no two starts are closer than the interval
+- [ ] Shared limiter enforces >= 60 s and <= 240 s, random draw per slot,
+      process-global
+- [ ] Test asserts no two starts are closer than the interval, and gaps vary
+      within the 1–4 minute bounds
 - [ ] Test asserts no credit banking after idle
 - [ ] Semaphore caps concurrency at 2; a test asserts it
 - [ ] Batch size 500 (measured URI ceiling ~725; 1000 → HTTP 414)
@@ -292,9 +316,9 @@ Stated plainly so it is not mistaken for settled:
   requests/second would be invented. The policy is qualitative.
 - **The OWG's answer is no (2026-12-14).** The read-only API is closed to this
   project; the fallback question is §4.
-- **Whether 10-second spacing is "enough" is a judgement, not a measurement.**
-  It is defensible at this volume but it is not a threshold the operators have
-  set, because they have not published one.
+- **Whether 1–4 minute randomized spacing is "enough" is a judgement, not a
+  measurement.** It is slower than the former 10 s floor but the Foundation has
+  not published a threshold, and its answer remains a refusal.
 - **The policy can change**, including with immediate effect, and access can be
   withdrawn from commercial users especially. This project is not commercial,
   but the withdrawal clause is unconditional in principle.

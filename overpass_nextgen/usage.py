@@ -57,10 +57,10 @@ def _window(conn, since: dt.timedelta | None) -> dict:
     }
 
 
-# The floor promised to OSM. Small gaps are measured against this, and the
-# tolerance exists because a scheduler can deliver a sleeping process a moment
-# early.
-FLOOR_SECONDS = 10.0
+# The minimum gap promised to OSM (the lower bound of the randomized 1-4
+# minute spacing). Small gaps are measured against this, and the tolerance
+# exists because a scheduler can deliver a sleeping process a moment early.
+FLOOR_SECONDS = 60.0
 FLOOR_TOLERANCE = 0.5
 RECENT = dt.timedelta(hours=24)
 

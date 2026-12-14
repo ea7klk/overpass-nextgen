@@ -20,7 +20,8 @@ def config(tmp_path):
         "osm_api_base": "https://example.invalid/api/0.6",
         "osm_api_user_agent": "test",
         "osm_api_referer": "https://example.org",
-        "request_interval_seconds": 10,
+        "request_interval_min_seconds": 60,
+        "request_interval_max_seconds": 240,
     }))
     return load_config(p), tmp_path / "state"
 
@@ -111,7 +112,9 @@ def test_mode_comes_from_environment(monkeypatch, tmp_path):
     from types import SimpleNamespace
     monkeypatch.setenv("WORKER_MODE", "ingest")
     monkeypatch.setenv("WORKER_ENABLED", "1")
-    cfg = SimpleNamespace(state_dir=tmp_path, request_interval_seconds=10,
+    cfg = SimpleNamespace(state_dir=tmp_path,
+                          request_interval_min_seconds=60,
+                          request_interval_max_seconds=240,
                           database_url="x", osm_api_base="x", osm_api_user_agent="x",
                           osm_api_referer="x", osm_api_max_connections=2,
                           osm_api_batch_size=500, http_timeout_seconds=30,

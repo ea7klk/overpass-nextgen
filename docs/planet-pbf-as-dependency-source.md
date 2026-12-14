@@ -1,7 +1,12 @@
 # Planet PBF as the dependency source
 
-- Status: **built, 2026-12-14** — the assessment below is kept as written;
-  what was built is at the end ([What was built](#what-was-built-2026-12-14))
+- Status: **built and removed, 2026-12-14** — built in the morning while the
+  API was refused, then decommissioned the same day when the owner directed the
+  API resolver back on with randomized 1–4 minute spacing. The planet file, its
+  PVC/PV and the `overpass-next-planet` CronJob were deleted; `planet.py` and
+  `planetter.py` remain as unscheduled code. The assessment below is kept as
+  written; what was built is at the end
+  ([What was built](#what-was-built-2026-12-14))
 - Prompted by: the OSM Foundation's refusal of read-only API use
   ([`policy-compliance.md`](policy-compliance.md) §3)
 
@@ -164,3 +169,11 @@ Lessons that went back into the code: the diff scratch is a named directory so a
 failed run is resumed rather than re-fetched (v1.3.3); per-diff fetches retry a
 transient error; `apply-changes` needs `-f pbf` and `--output-header` (v1.3.1);
 the CronJob memory limit is 16 GiB, not 6 (manifest, 2026-12-14).
+
+### Removed (2026-12-14, later the same day)
+
+The owner directed the dependency source back to the OSM API, with request
+spacing drawn randomly from 1 to 4 minutes. The planet PBF (100.5 GB), the
+`overpass-next-planet` PVC and its PV, the CronJob and its Jobs were deleted;
+the manifests no longer contain them. Recovery no longer depends on a local
+planet: the API resolver is `WORKER_MODE=all` with the `api_slot` limiter.

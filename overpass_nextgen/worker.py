@@ -1,7 +1,7 @@
 """The two loops: ingest diffs, and drain the enrichment queue.
 
-They are separate because of the 10-second request floor. Resolving inside the
-ingest transaction would hold it open for tens of seconds, block autovacuum and
+They are separate because of the multi-minute request spacing. Resolving inside
+the ingest transaction would hold it open for minutes, block autovacuum and
 stall the cursor behind a third party's latency.
 
 The cursor may therefore advance past a diff whose roots are still queued: the
@@ -172,11 +172,10 @@ def _timestamp(conn) -> str:
 
 def run(mode: str | None, config_path: Path, once: bool = False) -> int:
     import os
-    # Ingest is the default since 2026-12-14: the OSM Foundation refused the
-    # read-only API, so `resolve`/`all` (which call it) must never be the
-    # accidental default. Dependencies are resolved from the planet PBF by
-    # the overpass-next-planet job (planetter.py); docs/policy-compliance.md.
-    mode = mode or os.environ.get("WORKER_MODE", "ingest")
+    # Both loops again: on 2026-12-14 the owner directed the resolver back on
+    # against the Foundation's refusal, with random 1-4 minute request spacing
+    # (docs/policy-compliance.md §3). Ingest remains a valid mode on its own.
+    mode = mode or os.environ.get("WORKER_MODE", "all")
     if mode not in ("ingest", "resolve", "all"):
         raise ValueError(f"WORKER_MODE must be ingest, resolve or all, got {mode!r}")
     if os.environ.get("WORKER_ENABLED", "1") != "1" and not once:
@@ -195,7 +194,8 @@ def run(mode: str | None, config_path: Path, once: bool = False) -> int:
     # every caller already shares, on its own connection so claiming a slot
     # cannot commit this process's in-flight work.
     limiter = DatabaseLimiter(lambda: connect(config.database_url),
-                              config.request_interval_seconds)
+                              config.request_interval_min_seconds,
+                              max_interval=config.request_interval_max_seconds)
     def on_request(entry: dict) -> None:
         """Persist usage. The OWG email promises this volume is reportable."""
         try:
@@ -258,8 +258,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--mode", default=None, choices=("ingest", "resolve", "all"),
-                        help="defaults to $WORKER_MODE, then 'ingest'; resolve/all "
-                             "drive the retired OSM API resolver and are not for deployment")
+                        help="defaults to $WORKER_MODE, then 'all' "
+                             "(ingest plus the OSM API resolver)")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)

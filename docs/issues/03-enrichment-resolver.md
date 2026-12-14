@@ -1,12 +1,12 @@
 # 03 — Enrichment resolver (OSM API)
 
-- Status: **done, then superseded** — the API resolver is **stopped** since
-  2026-12-14 (the OSM Foundation refused API use) and is no longer deployed.
-  Since 2026-12-14 the queue is answered from a local planet PBF by the
-  `overpass-next-planet` CronJob; see
-  [`docs/planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md)
-  and [`docs/operations.md`](../operations.md#the-planet-resolver). The brief
-  below is kept as written.
+- Status: **done and deployed** — the API resolver is back on since
+  2026-12-14 at the owner's direction, against the OSM Foundation's refusal,
+  with randomized 1–4 minute request spacing (60–240 s). A planet-PBF resolver
+  was built and briefly deployed the same day and then removed. See
+  [`docs/policy-compliance.md`](../policy-compliance.md) §3 and
+  [`docs/operations.md`](../operations.md). The brief below is kept as written
+  (10-second references are historical).
 - Blocked by: 01
 - Blocks: 04
 - Risk: **high** — the only network dependency, and the policy does not sanction
@@ -31,11 +31,12 @@ What makes it defensible:
 - backoff honouring `Retry-After`; no tight loops;
 - the bulk of the data comes from `planet.osm`, not from the API.
 
-**The OWG email was sent; the reply was a refusal (2026-12-14).** The decision
-is reversed: the resolver is switched off and the worker runs
-`WORKER_MODE=ingest`. See [`policy-compliance.md`](../policy-compliance.md) §3,
-and [`planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md)
-for the fallback assessment.
+**The OWG email was sent; the reply was a refusal (2026-12-14).** The resolver
+was switched off that morning, then the owner directed it back on with
+randomized 1–4 minute spacing. See
+[`policy-compliance.md`](../policy-compliance.md) §3; the planet-PBF fallback
+in [`planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md)
+was built and removed the same day.
 
 ## Why
 

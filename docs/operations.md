@@ -147,11 +147,14 @@ fix; record it in Git or expect to lose it.
 Nothing to do. The worker fetches each minute diff, writes in one transaction,
 and advances the cursor.
 
-The worker runs `WORKER_MODE=ingest`; it never calls the OSM API (the
-Foundation refused read-only use on 2026-12-14, see `policy-compliance.md` §3).
-A root whose references a diff does not carry waits in `enrichment_queue`, and
-the `overpass-next-planet` CronJob answers it from the local planet PBF — see
-[The planet resolver](#the-planet-resolver) below.
+The worker runs `WORKER_MODE=all`: it applies minutely diffs and drains
+`enrichment_queue` through the OSM API. The Foundation declined read-only API
+use on 2026-12-14; the project owner directed the resolver back on against that
+refusal with request spacing drawn randomly from 1 to 4 minutes (60–240 s),
+enforced globally by the `api_slot` row in the database. Every request goes to
+`api.openstreetmap.org` with the identifying `User-Agent` and `Referer` and is
+recorded in `request_log`. This is an owner decision, not a finding of
+compliance — see `policy-compliance.md` §3.
 
 ### Health
 
@@ -163,81 +166,33 @@ SELECT count(*) FROM enrichment_queue   queued roots
 SELECT count(*) FROM held_root          held roots
 ```
 
-`enrichment_queue` now drains in bursts: the `overpass-next-planet` CronJob
-runs every six hours, and a run with a non-empty queue first refreshes the
-planet and then answers the whole queue in one scan. Between runs the queue
-grows by whatever the minutely diffs reference and the database lacks; that is
-expected. A queue that never shrinks after several runs means the job is
-failing — check its Jobs (`kubectl -n radio-overpass-next get jobs`).
+`enrichment_queue` drains one queued key at a time, at a random 60–240 second
+gap between API requests. With a normal demand of a few keys a day the queue is
+empty most of the time; a backlog drains at roughly 15–60 requests an hour by
+design. A queue that never shrinks while the worker is alive means resolution
+is failing — look at the worker log, `enrichment_queue.last_error` and
+`/queue`.
 
-### The planet resolver
+### Enrichment spacing
 
-The dependency source is a full planet PBF on the `overpass-next-planet` claim,
-mounted at `/var/lib/overpass-next/planet/planet.osm.pbf`, plus the `osmium`
-binary already in the worker image. All details and the measurements behind it
-are in [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md).
+Requests to the OSM API are spaced by a random draw from [60, 240] seconds,
+recorded globally in the `api_slot` table so a second worker or a manual script
+cannot undercut the one-minute minimum. The window was chosen by the owner on
+2026-12-14 to replace the earlier fixed 10-second floor; `config.py` rejects a
+minimum below 60 s or a maximum above 240 s. The limiter is tested for the
+bounds, for variation between draws, and for no credit banking after idle.
 
-`overpass_nextgen.planetter` does the work, driven by the CronJob
-`overpass-next-planet` (`23 */6 * * *`, `concurrencyPolicy: Forbid`):
+There is no local planet PBF any more: the planet resolver built on
+2026-12-14 was decommissioned the same day, its file, PVC and PV deleted, and
+the `overpass-next-planet` CronJob removed from the manifests. `planet.py` and
+`planetter.py` remain in the repository as the documented fallback, but nothing
+schedules them and there is no planet to point them at.
 
-1. if `enrichment_queue` has no row whose `next_try_at` is due, exit at once;
-2. otherwise refresh the planet to the replication feed head — fetch the
-   missing minute diffs since the sequence recorded in `planet.osm.pbf.state`
-   (8 at a time), run `osmium apply-changes` into a sibling `<planet>.new`,
-   then rename it into place and update the state file (~35 min for a full
-   rewrite of 96 GB);
-3. answer every due queue row whose `first_seen` is at or below the planet's
-   sequence with one `osmium getid -r` over the whole file (~15 min), feed the
-   closures through `apply_diff(..., target=key)`, and dequeue them.
-
-Refreshing **before** resolving is what makes the answer current. Only rows
-whose queuing diff is covered by the planet's sequence are selected; later
-rows wait for the next run. Lookup results older than what the database already
-holds are dropped (the worker ingests concurrently) and a root older than its
-queue version is backed off.
-
-The diff scratch directory is `planet-diffs-<starting sequence>` in the state
-volume, kept if a run fails: a retry skips files already fetched (each diff is
-also retried a few times on a transient network error), and the directory is
-removed after the planet is written. Scratch from an older range is cleaned on
-start.
-
-`osmium apply-changes` loads every change file into memory before merging, so
-the job's memory limit must hold the whole catch-up: a week of minute diffs
-decompressed to ~13 GB of XML in this dataset and needed more than 6 GiB of
-buffers. The CronJob allows 16 GiB. If the planet has been left far behind
-(weeks of diffs), a refresh can exceed that; rather than fight it, re-download
-the planet, verify its MD5, delete `planet.osm.pbf.state` and create the
-`.ready` marker again — the sequence is re-derived from the new header.
-
-#### Preparing the planet (operator, once per download)
+To inspect or change the next slot:
 
 ```sh
-# from a helper pod on spainip-k3s, or on the host into the PVC directory
-curl -fSL -o /planet/planet.osm.pbf \
-  https://planet.openstreetmap.org/pbf/planet-261207.osm.pbf
-md5sum /planet/planet.osm.pbf            # compare with the published .md5
-printf 'complete\n' > /planet/planet.osm.pbf.ready
+psql "$DATABASE_URL" -tAc "SELECT next_at FROM api_slot WHERE id = 1"
 ```
-
-The `.ready` marker is required: both the refresher and the lookup refuse a
-planet without it, because a partial download is a valid PBF prefix and
-`apply-changes` would rewrite it as if it were whole. Delete the marker before
-starting any replacement download. Disk: the 96 GB file plus a 96 GB rewrite
-copy transiently on `/dev/md2` (436 GB total); measure free space first.
-
-To run a pass by hand (for example after verifying the planet):
-
-```sh
-kubectl -n radio-overpass-next create job planet-manual --from=cronjob/overpass-next-planet
-kubectl -n radio-overpass-next logs -f job/planet-manual
-```
-
-`--refresh-only` brings the planet to the feed head and exits, even when the
-queue is empty — the way to prime a freshly downloaded planet and to check the
-refresh path on its own. `--no-refresh` resolves against the planet as it
-stands (faster, but only objects up to its recorded sequence); `--limit N` caps
-how many queue rows a pass answers.
 
 ### The update log
 
@@ -255,8 +210,8 @@ dependencies the diff's entities needed:
 - **identified** — distinct references of those entities, excluding references
   that are themselves entities in the same update;
 - **already held** — how many of those the database had at that moment;
-- **fetched** — how many were retrieved from the enrichment source (the OSM
-  API while it ran; the planet PBF since 2026-12-14).
+- **fetched** — how many were retrieved from the OSM API (or, during the
+  brief 2026-12-14 planet-PBF fallback, from the planet).
 
 `fetched` is the only column written twice. The apply seeds it with whatever it
 resolved inline, and the worker increments it as the queue drains, credited to
@@ -322,7 +277,7 @@ everywhere except the growth graph's zoom:
 
 | Page | Answers |
 |---|---|
-| `/dashboard` | how much OSM API traffic this has made, and whether the 10-second floor holds |
+| `/dashboard` | how much OSM API traffic this has made, and whether the 60-second minimum gap holds |
 | `/updates` | what the minutely feed delivered, how much of it touched the dataset, and what each of those updates cost |
 | `/queue` | what is waiting to be looked up, what is backing off, what is held |
 | `/database` | how large the dataset is, split into entities and their dependencies, with a growth graph from first population |
@@ -426,42 +381,32 @@ psql "$DATABASE_URL" -tAc "SELECT count(*), min(since) FROM held_root"
    in `replication_state` says what has been applied, so recovery means
    re-bootstrapping from a planet PBF.
 
-### The planet job is failing
+### Enrichment (OSM API) failing
 
-The resolver never calls the OSM API; do not "fix" it by switching
-`WORKER_MODE` to `all` — the OSM Foundation refused API use on 2026-12-14
-(`policy-compliance.md` §3) and the resolver is not deployed.
+The worker log and `request_log` show what the API answered.
 
-1. `kubectl -n radio-overpass-next get jobs` and read the failed job's log.
-2. **`planet file is missing or not marked ready`** — the `.ready` marker was
-   removed or the volume is empty. Re-check the download (MD5 against the
-   published `.md5`) and recreate the marker; see *Preparing the planet*.
-3. **`osmium apply-changes failed`** — the diff set could not be applied (a
-   truncated diff from the feed, or no space for the rewrite copy). The old
-   planet is left untouched; free space (`df -h /dev/md2`) and retry.
-4. **`osmium getid failed`** — a missing planet, or `osmium` absent from the
-   image (it is installed in the worker Dockerfile).
-5. A queue that stays non-empty with the job succeeding means queue rows are
-   backing off — read `enrichment_queue.last_error` and `attempts`. A key the
-   planet does not contain (`not found in planet PBF`) is either deleted
-   upstream or has a wrong reference; it retries with growing backoff forever,
-   deliberately, and shows on `/queue`.
+1. `kubectl -n radio-overpass-next logs deploy/overpass-next-worker --tail=100`.
+2. **`HTTP 429` or 5xx** — the client backs off, honouring `Retry-After`; check
+   `/dashboard` volume first. OSM publishes no numeric limit, so a 429 means
+   the service is under load — do not add connections.
+3. **Queue rows with growing `attempts`** — read `enrichment_queue.last_error`:
+   a 404 means the object is genuinely gone and is backed off; a network error
+   is retried.
+4. **`WORKER_MODE`** must be `all` for enrichment; `ingest` applies diffs only.
+5. **No requests at all with a non-empty queue** — check the `api_slot` next
+   time and that `request_interval_min_seconds` / `_max_seconds` are configured.
 
 Do **not** point the resolver at a public Overpass instance. Measured: 502 at
 capacity, repeatedly, and its own operators direct automated users elsewhere.
 
 ### Disk pressure
 
-Steady state is ~2.3 GB for the database, ~57 MB for replica state, and the
-96 GB planet PBF on its own claim. The planet refresh needs a second ~96 GB
-copy transiently while `osmium apply-changes` runs — `/dev/md2` must have that
-much free before the job starts. Growth beyond that means something is wrong:
+Steady state is ~2.3 GB for the database and ~57 MB for replica state. There
+is no planet PBF: the 96 GB fallback planet and its claim were deleted on
+2026-12-14. Growth beyond that means something is wrong:
 
 - an extract left in `overpass-next-state` after a bootstrap — delete it, it is
   tens of GB of something reproducible.
-- a stale `<planet>.new` left after a failed `apply-changes` — the code removes
-  it before writing but a killed pod can leave one; safe to delete when no
-  planet job is running.
 - `osm_node` growing without bound — orphan collection is not running.
 - WAL growing — a long transaction is open.
 
@@ -478,10 +423,6 @@ Manual only, never scheduled.
   a download of tens of GB.
 - **cursor lost** → re-anchor from the diff you can prove was applied. Replaying
   is safe for create/modify; skipping is what loses data.
-- **planet lost or corrupt** → re-download the planet (~45 min), verify its
-  MD5, recreate the `.ready` marker. Delete the old `.state` file so the
-  sequence is derived from the new header timestamp. Queue rows resolve on the
-  next job run.
 - **shim image bad** → re-pin the previous tag; see the runbook above.
 
 ## What must never be done
@@ -492,14 +433,9 @@ Manual only, never scheduled.
 | write a retained object with unresolved refs | geometry that is wrong and undetectable |
 | drop the `way_geom_complete` CHECK to make a write pass | removes the only structural guarantee |
 | point the resolver at public Overpass | unreliable, and its operators ask automation not to |
-| set `WORKER_MODE=all` (or call `api.openstreetmap.org`) after the 2026-12-14 refusal | the OSM Foundation denied the API use; the resolver is stopped |
-| delete `planet.osm.pbf.ready` while the planet is in use | the resolver then refuses to run; recreate it only after verifying the file |
-| run the planet job on an unverified or partial PBF | `apply-changes` would rewrite a truncated planet as if it were whole; the `.ready` marker exists to prevent this |
-| edit `planet.osm.pbf.state` by hand | it records which diffs the planet already has; moving it forward skips changes that are never re-applied |
-| apply diffs to the planet while it is being read | the rewrite renames over the file atomically, but a concurrent `getid` would hold the old inode; `concurrencyPolicy: Forbid` and one job at a time avoid it |
-| run `planetter --no-refresh` on a planet behind the queue | answers would be stale or missing; use it only for diagnosis |
+| set the API request interval below one minute or above four, or make it fixed instead of random | the owner's constraint (2026-12-14) is a random gap in [60, 240] s; the limiter and config validation enforce it |
+| record that OSMF approved the API use | the Foundation declined on 2026-12-14; continued use is an owner decision, not compliance |
 | strip the `User-Agent` or `Referer` from resolver requests | both are explicit policy requirements |
-| lower the 10-second request interval to "go faster" | it is the main mitigation for an already-unsanctioned use |
 | bypass `DatabaseLimiter` in a new caller (e.g. a script using `ApiClient` with its own limiter) | the floor is only global because the slot is shared; a private limiter halves it, which is how 0.3 s gaps got into the log |
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
 | delete an extract while a bootstrap is still running | the Job reads it from the claim mid-run |

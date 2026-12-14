@@ -88,7 +88,7 @@ def test_summary_by_endpoint_and_outcome(conn):
 
 @requires_db
 def test_minimum_gap_is_reported(conn):
-    """Proves the 10-second floor is being honoured, which is the point."""
+    """The smallest gap between starts is reported; the floor reads 60s."""
     now = dt.datetime.now(dt.timezone.utc)
     record(conn, endpoint="nodes", status=200, nbytes=1, duration_ms=1, outcome="ok",
            when=now - dt.timedelta(seconds=30))

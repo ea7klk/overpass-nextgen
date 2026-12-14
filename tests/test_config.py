@@ -15,13 +15,15 @@ BASE = {
     "osm_api_base": "https://api.openstreetmap.org/api/0.6",
     "osm_api_user_agent": "overpass-nextgen/1.0 (+https://example.org)",
     "osm_api_referer": "https://example.org",
-    "request_interval_seconds": 10,
+    "request_interval_min_seconds": 60,
+    "request_interval_max_seconds": 240,
 }
 
 def test_loads_and_exposes_fields(tmp_path):
     cfg = load_config(write(tmp_path, BASE))
     assert cfg.tag_key_prefix == "communication:amateur_radio"
-    assert cfg.request_interval_seconds == 10
+    assert cfg.request_interval_min_seconds == 60
+    assert cfg.request_interval_max_seconds == 240
 
 def test_reports_all_missing_keys_at_once(tmp_path):
     data = dict(BASE)
@@ -43,10 +45,30 @@ def test_defaults(tmp_path):
     assert cfg.osm_api_batch_size == 500
     assert cfg.max_resolve_depth == 4
 
-def test_rejects_interval_below_ten_seconds(tmp_path):
-    data = dict(BASE, request_interval_seconds=5)
-    with pytest.raises(ConfigError, match="request_interval_seconds"):
+def test_rejects_interval_below_one_minute(tmp_path):
+    data = dict(BASE, request_interval_min_seconds=59)
+    with pytest.raises(ConfigError, match="request_interval_min_seconds"):
         load_config(write(tmp_path, data))
+
+
+def test_rejects_interval_above_four_minutes(tmp_path):
+    data = dict(BASE, request_interval_max_seconds=241)
+    with pytest.raises(ConfigError, match="request_interval_max_seconds"):
+        load_config(write(tmp_path, data))
+
+
+def test_rejects_a_max_below_the_min(tmp_path):
+    data = dict(BASE, request_interval_min_seconds=120, request_interval_max_seconds=90)
+    with pytest.raises(ConfigError, match="must be >="):
+        load_config(write(tmp_path, data))
+
+
+def test_randomised_interval_defaults(tmp_path):
+    data = dict(BASE)
+    del data["request_interval_min_seconds"]
+    del data["request_interval_max_seconds"]
+    cfg = load_config(write(tmp_path, data))
+    assert (cfg.request_interval_min_seconds, cfg.request_interval_max_seconds) == (60.0, 240.0)
 
 def test_rejects_bad_prefix_type(tmp_path):
     data = dict(BASE, tag_key_prefix=7)

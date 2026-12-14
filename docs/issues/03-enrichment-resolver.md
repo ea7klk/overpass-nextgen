@@ -1,8 +1,8 @@
 # 03 — Enrichment resolver (OSM API)
 
-- Status: **done** — implemented and running; the policy position below is unchanged
-- Blocked by: 01 (the OWG email is **required before first production run**, but
-  no longer gates implementation — see "Policy" below)
+- Status: **done** — implemented; the resolver is **stopped** since 2026-12-14
+  (the OSM Foundation refused API use)
+- Blocked by: 01
 - Blocks: 04
 - Risk: **high** — the only network dependency, and the policy does not sanction
   read-only use of this API
@@ -26,12 +26,11 @@ What makes it defensible:
 - backoff honouring `Retry-After`; no tight loops;
 - the bulk of the data comes from `planet.osm`, not from the API.
 
-**Still required: send the OWG email.** A draft with the expected volume is in
-[`docs/owg-email.md`](../owg-email.md). It is tracked in GitHub issue #9 and must
-be sent before the first production run — the policy asks that requirements be
-discussed first, and deciding to proceed does not satisfy that. If the answer is
-negative, reverse the decision and use a fallback from
-[`policy-compliance.md`](../policy-compliance.md) §4.
+**The OWG email was sent; the reply was a refusal (2026-12-14).** The decision
+is reversed: the resolver is switched off and the worker runs
+`WORKER_MODE=ingest`. See [`policy-compliance.md`](../policy-compliance.md) §3,
+and [`planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md)
+for the fallback assessment.
 
 ## Why
 

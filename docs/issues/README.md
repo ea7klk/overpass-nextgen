@@ -34,20 +34,18 @@ Recorded here so they are not relitigated during implementation:
 | planet PBF after bootstrap | kept — it is the only independent recovery source | **reversed 2026-12-06**: deleted with the old namespace, 94 GB. Recovery is now a re-download |
 | permanently unresolvable root | held indefinitely, surfaced in status, never written incomplete | built, unchanged |
 | old rebuild CronJob | removed after two weeks of clean running | **changed**: deleted with the namespace on the first day; it was already suspended and one `kubectl patch` from rebuilding without the lz4 flag |
-| OSM API use for read-only enrichment | **accepted risk, not sanctioned.** Proceed at ~2-7 req/day with a 10-second request floor. OWG email required before the first production run | running; the email was not sent first — issue #9 |
+| OSM API use for read-only enrichment | **accepted risk, not sanctioned.** Proceed at ~2-7 req/day with a 10-second request floor. OWG email required before the first production run | **refused 2026-12-14**: decision reversed, resolver stopped (`WORKER_MODE=ingest`) — issue #9 |
 
-## Operator action (not a code gate)
+## Operator action (closed)
 
-**GitHub issue #9: send the email to the OSMF Operations Working Group.** Draft
-with the expected volume is in [`../owg-email.md`](../owg-email.md).
+**GitHub issue #9, the OSMF Operations Working Group email, is closed.** The
+email was sent and the answer was a refusal: the read-only API use was denied
+(2026-12-14). The decision to proceed was reversed and the resolver stopped —
+`WORKER_MODE=ingest`, no further requests to `api.openstreetmap.org`.
 
-It does not block implementation — the owner has accepted the risk and the
-resolver is built regardless — but it must be sent **before the first production
-enrichment run**. The policy asks for prior discussion, and deciding to proceed
-does not satisfy that. If the answer is negative, reverse the decision and pick a
-fallback from `../policy-compliance.md` §4.
-
-#9 has no local brief because it carries no code: it is an email and a reply.
+The draft is kept in [`../owg-email.md`](../owg-email.md). The fallback
+assessment is
+[`../planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md).
 
 ## Numbering
 

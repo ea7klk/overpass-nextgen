@@ -1,7 +1,9 @@
-# Draft: email to the OSMF Operations Working Group
+# Email to the OSMF Operations Working Group
 
-Status: **draft, not sent.** Send before the first production enrichment run.
-Record the reply in GitHub issue #9 and in `docs/policy-compliance.md` §3.
+Status: **sent; the reply was a refusal (2026-12-14).** The OSM Foundation denied
+the read-only API use. The resolver is stopped (`WORKER_MODE=ingest`); the
+decision was reversed. See `docs/policy-compliance.md` §3 and GitHub issue #9.
+The text below is kept as sent.
 
 ---
 

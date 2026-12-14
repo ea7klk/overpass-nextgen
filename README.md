@@ -7,17 +7,19 @@ replication, in both directions — enrichment when dependencies are missing,
 collection when a root is deleted or de-tagged.
 
 Status: **in service at `https://overpass-next.ea7klk.es`**, namespace
-`radio-overpass-next`. Ingestion is on: the worker follows minutely replication
-(`WORKER_ENABLED=1`, `WORKER_MODE=all`) and enriches missing dependencies from
-the OSM API at a ten-second floor.
+`radio-overpass-next`. Minutely ingestion is on (`WORKER_ENABLED=1`). Enrichment
+is **off**: the OSM Foundation declined the read-only API request on 2026-12-14,
+so the worker runs `WORKER_MODE=ingest`, and a reference its diff does not carry
+waits in `enrichment_queue`.
 
 Consumers are `potamap.ea7klk.es` and `hamradiomap.ea7klk.es`, both reading
 `/api/geojson`, and `pota-api`'s OSM reference index. The previous Overpass
 instance was retired on 2026-12-06.
 
-The email to the OSMF Operations Working Group is still a draft
-(`docs/owg-email.md`) and was meant to be sent before the first production
-enrichment run. It was not — see that file.
+The email to the OSMF Operations Working Group was sent, and the request was
+declined. `docs/policy-compliance.md` records it, and
+[`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md)
+assesses the fallback.
 
 ## The problem in one paragraph
 
@@ -136,8 +138,9 @@ filtered by centre instead of extent, and the bootstrap loader buffered all
 | [`docs/design.md`](docs/design.md) | architecture, correctness argument, failure modes |
 | [`docs/measurements.md`](docs/measurements.md) | every empirical number, with how it was obtained |
 | [`docs/operations.md`](docs/operations.md) | bootstrap, routine operation, runbook |
-| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, the accepted-risk decision, and the 10-second rule |
-| [`docs/owg-email.md`](docs/owg-email.md) | draft email to the OSMF Operations Working Group, with expected volume |
+| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, the OWG refusal, and the 10-second rule |
+| [`docs/owg-email.md`](docs/owg-email.md) | email to the OSMF Operations Working Group — sent, declined |
+| [`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md) | assessing a planet PBF + osmium as the dependency source, after the refusal |
 | [`docs/issues/`](docs/issues/) | work breakdown |
 
 ## Bootstrap premise
@@ -164,20 +167,16 @@ size — `local-path` volumes are host directories and the claim is not a quota.
 
 ## Policy
 
-Using the OSM editing API for read-only enrichment is **not sanctioned** by OSM's
-usage policy, which says the API is "not for read-only purposes or projects".
+OSM's usage policy says the editing API is "not for read-only purposes or
+projects". The project asked the OSMF Operations Working Group for guidance, and
+**the request was declined** (2026-12-14).
 
-The project proceeds anyway at ~2-7 requests/day, an explicitly accepted risk,
-mitigated by a hard **10-second minimum between requests** (globally, with no
-credit banking), an identifying `User-Agent` and `Referer`, and backoff that
-honours `Retry-After`.
-
-The policy asks that requirements be discussed with the OSMF Operations Working
-Group before starting. **That email is still required** — a draft with the
-expected volume is in
-[`docs/owg-email.md`](docs/owg-email.md), tracked as GitHub issue #9. Deciding to
-proceed does not substitute for sending it. Analysis and fallbacks:
-[`docs/policy-compliance.md`](docs/policy-compliance.md).
+The resolver is therefore off. The worker runs `WORKER_MODE=ingest`: minutely
+diffs are applied, and no request goes to `api.openstreetmap.org`. What the
+position was while the question was open, and the options that remain, are in
+[`docs/policy-compliance.md`](docs/policy-compliance.md); the planet-PBF route is
+assessed in
+[`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md).
 
 ## Not in scope
 

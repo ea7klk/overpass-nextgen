@@ -144,8 +144,13 @@ fix; record it in Git or expect to lose it.
 
 ## Routine operation
 
-Nothing to do. The worker fetches each minute diff, enriches if needed, writes in
-one transaction, and advances the cursor.
+Nothing to do. The worker fetches each minute diff, writes in one transaction,
+and advances the cursor.
+
+Enrichment is off since the 2026-12-14 refusal (see `policy-compliance.md` §3):
+`WORKER_MODE=ingest`. A root whose references the diff does not carry is held
+and its reference stays in `enrichment_queue`; nothing resolves it until a
+sanctioned source is wired in.
 
 ### Health
 
@@ -157,8 +162,9 @@ SELECT count(*) FROM enrichment_queue   queued roots
 SELECT count(*) FROM held_root          held roots
 ```
 
-`enrichment_queue` drains at roughly one root per 10 seconds by design. A few
-queued roots is normal; a queue that grows for hours is not.
+While the resolver ran, `enrichment_queue` drained at roughly one root per 10
+seconds by design. Since 2026-12-14 it is not draining at all — a growing queue
+is expected, not a fault.
 
 ### The update log
 
@@ -297,8 +303,8 @@ data. The database counts are exact, so the page costs about a second over six
 million rows; it is a look-at-it-occasionally page, not a polling target.
 
 - **lag < 5 min** — normal.
-- **lag growing, worker alive** — enrichment is stuck. Check `held_root` and API
-  reachability.
+- **lag growing, worker alive** — the worker is not applying diffs. Check its
+  logs and the feed.
 - **worker dead** — restart. It resumes from `replication_state.sequence`; the
   transaction guarantees no partial state.
 
@@ -364,9 +370,9 @@ If the failures are `429`, check the volume log first. OSM publishes no numeric
 rate limit, so a 429 means you are affecting someone else's service level —
 back off, do not add connections. See `policy-compliance.md` §2.
 
-The resolver already spaces requests by at least 10 seconds and caps concurrency
-at 2. If that is not enough, the answer is to stop and ask the OWG — not to widen
-either limit.
+The resolver is **off** since 2026-12-14: the OSM Foundation refused the API
+use. `WORKER_MODE=ingest` applies diffs only; missing references wait in
+`enrichment_queue`. Do not switch it back to `all` without a sanctioned source.
 
 ### Disk pressure
 
@@ -401,7 +407,7 @@ Manual only, never scheduled.
 | write a retained object with unresolved refs | geometry that is wrong and undetectable |
 | drop the `way_geom_complete` CHECK to make a write pass | removes the only structural guarantee |
 | point the resolver at public Overpass | unreliable, and its operators ask automation not to |
-| begin the first production enrichment run before sending the OWG email | the policy asks for prior discussion; the decision to proceed does not substitute for it |
+| set `WORKER_MODE=all` (or call `api.openstreetmap.org`) after the 2026-12-14 refusal | the OSM Foundation denied the API use; the resolver is stopped |
 | strip the `User-Agent` or `Referer` from resolver requests | both are explicit policy requirements |
 | lower the 10-second request interval to "go faster" | it is the main mitigation for an already-unsanctioned use |
 | bypass `DatabaseLimiter` in a new caller (e.g. a script using `ApiClient` with its own limiter) | the floor is only global because the slot is shared; a private limiter halves it, which is how 0.3 s gaps got into the log |

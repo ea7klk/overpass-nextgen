@@ -80,7 +80,25 @@ The design's RESOLVE step (issue 03) uses `GET /api/0.6/nodes?nodes=…`,
 squarely inside the discouraged category, and the policy separately directs bulk
 users to the download service.
 
-### Decision: proceed anyway, with mitigations, pending an OWG answer
+### Outcome: the request was declined (2026-12-14)
+
+**The OSM Foundation denied the use of the API.** The accepted-risk decision
+below is reversed and the resolver is switched off: the worker runs
+`WORKER_MODE=ingest` and applies minutely diffs only.
+
+What that means in the running system:
+
+- no request goes to `api.openstreetmap.org` any more. The last was on
+  2026-12-14 at 09:36 UTC; 286 in total, all recorded in `request_log` and
+  shown on `/dashboard`;
+- a radio-tagged object whose references the diffs do not carry is no longer
+  fetched. The writer holds the root — it is never written incomplete — and the
+  reference waits in `enrichment_queue` until there is a sanctioned source to
+  resolve it from;
+- the options that remain are in §4; the planet-PBF route is assessed in
+  [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md).
+
+### The position while the answer was pending (2026-12-04) — superseded
 
 **Status: accepted risk, taken by the project owner on 2026-12-04. This is not a
 finding that the use is sanctioned. It is not.**
@@ -100,11 +118,9 @@ What is **not** claimed: that this is permitted. The sentence is categorical and
 does not carve out small users. If the OWG says no, the fallbacks in §4 apply and
 this decision is reversed.
 
-**The email is still required.** The policy asks that requirements be discussed
-before starting, and that request has not been satisfied by deciding to proceed.
-A draft is in [`owg-email.md`](owg-email.md); sending it is tracked in GitHub
-issue #9. Sending it is not optional and not a formality — it is the difference
-between an unstated assumption and a conversation with the operators.
+**The email was sent, and answered no** — see the outcome above. The draft is
+kept in [`owg-email.md`](owg-email.md); the exchange is recorded in GitHub
+issue #9, which is closed.
 
 ### Why the 10-second interval
 
@@ -136,7 +152,8 @@ use, which is why §3 comes first.
 
 | option | cost | downside |
 | --- | --- | --- |
-| **Ask OWG (do this first)** | an email | may be declined |
+| **Ask OWG** | an email | **declined, 2026-12-14** — §3 |
+| **Full planet PBF + osmium** — keep a planet PBF, resolve missing refs with `osmium getid -r`, batched | 96 GB disk; ~35 min per batched update; ~15 min per scan | a PBF cannot be updated minutely; assessed in [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) |
 | **Keep more local state** — retain a rolling diff window so recent objects are always local | tens of MB | does not help for objects last changed years ago |
 | **Local Overpass instance** fed from the same diffs | we already run one | see §5; it cannot be kept filtered *and* complete cheaply |
 | **Another provider**, per the policy's "Alternative Data Providers" list | varies | new dependency, likely commercial terms |
@@ -246,9 +263,8 @@ client becomes a problem.
 
 Run through this before issue 03 is closed and again before cutover (issue 08).
 
-- [ ] OWG email sent (draft in `owg-email.md`); response recorded in issue #9
-      and in §3. **Required, not optional** — proceeding without it is an
-      unmitigated accepted risk
+- [x] OWG email sent; the answer was **declined** (2026-12-14), recorded in
+      issue #9 and in §3. The decision was reversed and the resolver stopped
 - [ ] `User-Agent` includes application name, version, and a contact URL
 - [ ] `Referer` set to the project URL, with a comment explaining why
 - [ ] Shared limiter enforces >= 10 s between request starts, process-global
@@ -270,9 +286,8 @@ Stated plainly so it is not mistaken for settled:
 
 - **No published numeric rate limit exists.** Anything claimed about
   requests/second would be invented. The policy is qualitative.
-- **The OWG's answer is unknown.** The project has decided to proceed before
-  receiving one (§3). If the answer is negative, the decision is reversed and a
-  fallback from §4 applies.
+- **The OWG's answer is no (2026-12-14).** The read-only API is closed to this
+  project; the fallback question is §4.
 - **Whether 10-second spacing is "enough" is a judgement, not a measurement.**
   It is defensible at this volume but it is not a threshold the operators have
   set, because they have not published one.

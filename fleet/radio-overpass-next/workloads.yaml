@@ -207,9 +207,14 @@ spec:
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
+            # osmium apply-changes loads every change file into memory before
+            # merging (std::vector<osmium::memory::Buffer>), so the limit has to
+            # hold the whole catch-up: a week of minute diffs decompresses to
+            # ~13 GB of XML here and ~5-7 GB of libosmium buffers. 6 GiB was not
+            # enough. The node has ~48 GiB available.
             resources:
               requests: {cpu: 250m, memory: 1Gi}
-              limits: {memory: 6Gi}
+              limits: {memory: 16Gi}
             volumeMounts:
             - {name: config, mountPath: /etc/nextgen, readOnly: true}
             - {name: state, mountPath: /var/lib/overpass-next/state}

@@ -141,12 +141,13 @@ spec:
         - name: WORKER_ENABLED
           value: "1"
         # Both loops: apply the minutely diffs, and resolve what they queue.
-        # Every API request is spaced by the shared database limiter, so the
-        # 10-second floor holds even if another process is running. Enrichment
-        # was enabled before the OWG email was sent, on the operator's
-        # instruction; docs/owg-email.md and issue #9 still record it.
+        # Ingest only, since 2026-12-14. The OSM Foundation refused the
+        # read-only API use; the resolver must not call it any more. Minutely
+        # diffs still apply, so entities and any dependencies they carry keep
+        # arriving; what stops is enrichment of what the diffs do not carry.
+        # docs/policy-compliance.md records the refusal.
         - name: WORKER_MODE
-          value: "all"
+          value: "ingest"
         resources:
           requests: {cpu: 100m, memory: 256Mi}
           limits: {memory: 1Gi}

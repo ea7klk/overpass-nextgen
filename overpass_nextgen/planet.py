@@ -25,6 +25,7 @@ import json
 import logging
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psycopg
@@ -55,6 +56,14 @@ def is_ready(planet: Path) -> bool:
 
 # What osmium getid calls each object type. Keys in our queue are "way:123".
 _ID_LETTER = {"node": "n", "way": "w", "relation": "r"}
+
+# Concurrent diff downloads for a planet refresh. The files are independent and
+# the feed is the download service meant for bulk use; sequential fetching runs
+# at ~4 files/s (250 ms each), which puts a month of catch-up at 3 h — most of
+# the job's 4 h deadline — before apply-changes has even started. Eight threads
+# take that to ~20 min. The apply-changes input order is kept by collecting the
+# futures in sequence order.
+_FETCH_CONCURRENCY = 8
 
 
 class PlanetError(RuntimeError):
@@ -309,13 +318,20 @@ def refresh(planet: Path, base_url: str, *, workdir: Path | None = None) -> dict
     total = head - start
     LOG.info("planet refresh: applying %d diffs (%d..%d)", total, start + 1, head)
     with tempfile.TemporaryDirectory(prefix="planet-diffs-", dir=workdir) as tmp:
-        files: list[str] = []
-        for sequence in range(start + 1, head + 1):
+        def fetch(sequence: int) -> str:
             dest = Path(tmp) / f"{sequence:09d}.osc"
             fetch_diff(base_url, sequence, dest)
-            files.append(str(dest))
-            if (sequence - start) % 500 == 0:
-                LOG.info("planet refresh: fetched %d/%d diffs", sequence - start, total)
+            return str(dest)
+
+        files: list[str] = []
+        with ThreadPoolExecutor(max_workers=_FETCH_CONCURRENCY) as pool:
+            futures = [pool.submit(fetch, sequence)
+                       for sequence in range(start + 1, head + 1)]
+            for done, future in enumerate(futures, 1):
+                # In sequence order, so apply-changes sees oldest first.
+                files.append(future.result())
+                if done % 500 == 0:
+                    LOG.info("planet refresh: fetched %d/%d diffs", done, total)
         replacement = planet.with_name(planet.name + ".new")
         replacement.unlink(missing_ok=True)
         LOG.info("planet refresh: osmium apply-changes over %d change files", total)

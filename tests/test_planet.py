@@ -234,13 +234,19 @@ def test_refresh_applies_only_the_missing_diffs(monkeypatch, tmp_path):
     monkeypatch.setattr(planet_mod.subprocess, "run", fake_run)
     summary = planet_mod.refresh(planet, "https://example/minute/")
 
-    assert fetched == [101, 102, 103]
+    assert sorted(fetched) == [101, 102, 103]
     assert summary == {"from": 100, "to": 103, "diffs": 3}
     assert calls and calls[0][0] == "osmium" and calls[0][1] == "apply-changes"
     # osmium cannot infer the output format from a `.pbf.new` suffix, so it
     # has to be named explicitly; and the rewritten file must carry the head
     # timestamp or a lost .state file could not be recovered from its header.
     assert calls[0][calls[0].index("-f") + 1] == "pbf"
+    # change files are handed to osmium in sequence order
+    planet_at = calls[0].index(str(planet)) if str(planet) in calls[0] else None
+    assert planet_at is not None
+    changes = calls[0][planet_at + 1:calls[0].index("-o")]
+    assert [Path(c).name for c in changes] == [
+        "000000101.osc", "000000102.osc", "000000103.osc"]
     assert ("--output-header",
             "osmosis_replication_timestamp=2026-12-01T00:04:00Z") in zip(calls[0], calls[0][1:])
     assert planet.read_bytes() == b"NEWPLANET"

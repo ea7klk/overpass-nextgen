@@ -182,9 +182,10 @@ are in [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md
 
 1. if `enrichment_queue` has no row whose `next_try_at` is due, exit at once;
 2. otherwise refresh the planet to the replication feed head — fetch the
-   missing minute diffs since the sequence recorded in `planet.osm.pbf.state`,
-   run `osmium apply-changes` into a sibling `<planet>.new`, then rename it
-   into place and update the state file (~35 min for a full rewrite of 96 GB);
+   missing minute diffs since the sequence recorded in `planet.osm.pbf.state`
+   (8 at a time), run `osmium apply-changes` into a sibling `<planet>.new`,
+   then rename it into place and update the state file (~35 min for a full
+   rewrite of 96 GB);
 3. answer every due queue row whose `first_seen` is at or below the planet's
    sequence with one `osmium getid -r` over the whole file (~15 min), feed the
    closures through `apply_diff(..., target=key)`, and dequeue them.

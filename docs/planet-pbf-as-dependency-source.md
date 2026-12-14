@@ -145,3 +145,22 @@ The numbers hold: the planet is 96.3 GB, a refresh of a day's diffs is a
 full-file rewrite, and a lookup is one scan. That is why the job runs every six
 hours and only when a queue entry is due — the demand measured before the
 refusal was ~29 lookups/day, so most runs will find an empty queue and exit.
+
+### Measured on the first real run (2026-12-14)
+
+Priming the freshly downloaded planet (`planet-261207`, sequence 7404196) to
+the feed head 7414846 and resolving the one queued key (`way:98888746`, a
+hiking-route dependency with 29 missing nodes):
+
+| stage | result |
+| --- | --- |
+| fetch 10,650 minute diffs, 8 at a time | **5.5 min** (sequential was 45 min, and one TLS timeout killed a catch-up) |
+| `osmium apply-changes` over 10,650 change files | **37 min** (13 GB XML → ~15 GiB libosmium buffers; 6 GiB OOM-killed, 16 GiB is the CronJob limit) |
+| planet file after the rewrite | 100.5 GB (was 96.3 GB) |
+| `osmium getid -r` over 100.5 GB for 1 key | **8.4 min** |
+| outcome | queue drained; way v14 + 29 nodes written with geometry; `update_log.dependencies_fetched` credited to sequence 7414798 |
+
+Lessons that went back into the code: the diff scratch is a named directory so a
+failed run is resumed rather than re-fetched (v1.3.3); per-diff fetches retry a
+transient error; `apply-changes` needs `-f pbf` and `--output-header` (v1.3.1);
+the CronJob memory limit is 16 GiB, not 6 (manifest, 2026-12-14).

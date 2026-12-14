@@ -299,6 +299,11 @@ def refresh(planet: Path, base_url: str, *, workdir: Path | None = None) -> dict
     if start >= head:
         return {"from": start, "to": start, "diffs": 0}
 
+    # The head state is read before the apply so the rewritten planet can carry
+    # the matching replication timestamp in its header: apply-changes does not
+    # copy it, and without it a lost .state file could not be recovered.
+    head_timestamp = fetch_state(base_url, head).timestamp
+
     if workdir is not None:
         workdir.mkdir(parents=True, exist_ok=True)
     total = head - start
@@ -315,8 +320,9 @@ def refresh(planet: Path, base_url: str, *, workdir: Path | None = None) -> dict
         replacement.unlink(missing_ok=True)
         LOG.info("planet refresh: osmium apply-changes over %d change files", total)
         proc = subprocess.run(
-            ["osmium", "apply-changes", str(planet), *files,
-             "-o", str(replacement)],
+            ["osmium", "apply-changes", "-f", "pbf",
+             "--output-header", f"osmosis_replication_timestamp={head_timestamp}",
+             str(planet), *files, "-o", str(replacement)],
             capture_output=True, text=True)
         if proc.returncode != 0:
             replacement.unlink(missing_ok=True)
@@ -326,6 +332,5 @@ def refresh(planet: Path, base_url: str, *, workdir: Path | None = None) -> dict
         replacement.replace(planet)
         LOG.info("planet refresh: wrote %s", planet)
 
-    timestamp = fetch_state(base_url, head).timestamp
-    write_state(planet, head, timestamp)
+    write_state(planet, head, head_timestamp)
     return {"from": start, "to": head, "diffs": head - start}

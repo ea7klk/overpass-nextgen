@@ -218,9 +218,11 @@ kubectl -n radio-overpass-next create job planet-manual --from=cronjob/overpass-
 kubectl -n radio-overpass-next logs -f job/planet-manual
 ```
 
-`--no-refresh` resolves against the planet as it stands (faster, but only
-objects up to its recorded sequence); `--limit N` caps how many queue rows a
-pass answers.
+`--refresh-only` brings the planet to the feed head and exits, even when the
+queue is empty — the way to prime a freshly downloaded planet and to check the
+refresh path on its own. `--no-refresh` resolves against the planet as it
+stands (faster, but only objects up to its recorded sequence); `--limit N` caps
+how many queue rows a pass answers.
 
 ### The update log
 

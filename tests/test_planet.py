@@ -237,8 +237,54 @@ def test_refresh_applies_only_the_missing_diffs(monkeypatch, tmp_path):
     assert fetched == [101, 102, 103]
     assert summary == {"from": 100, "to": 103, "diffs": 3}
     assert calls and calls[0][0] == "osmium" and calls[0][1] == "apply-changes"
+    # osmium cannot infer the output format from a `.pbf.new` suffix, so it
+    # has to be named explicitly; and the rewritten file must carry the head
+    # timestamp or a lost .state file could not be recovered from its header.
+    assert calls[0][calls[0].index("-f") + 1] == "pbf"
+    assert ("--output-header",
+            "osmosis_replication_timestamp=2026-12-01T00:04:00Z") in zip(calls[0], calls[0][1:])
     assert planet.read_bytes() == b"NEWPLANET"
     assert planet_mod.read_state(planet)["sequence"] == 103
+
+
+@needs_planet
+def test_refresh_runs_osmium_for_real(monkeypatch, tmp_path):
+    """Drive refresh() through the actual osmium binary, not a stub.
+
+    A stubbed subprocess missed a bug that only osmium itself reports:
+    apply-changes could not infer PBF from the `.pbf.new` suffix and refused to
+    write the replacement at all.
+    """
+    import shutil as _shutil
+    planet = tmp_path / "planet.osm.pbf"
+    _shutil.copy(PLANET, planet)
+    planet_mod.mark_ready(planet)
+    planet_mod.write_state(planet, 100, "2026-12-01T00:00:00Z")
+
+    change = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<osmChange version="0.6" generator="test">\n<modify>\n'
+        '<node id="6588388841" version="4" timestamp="2026-12-01T00:01:00Z"'
+        ' lat="54.0803107" lon="12.1138707"/>\n'
+        '</modify>\n</osmChange>\n')
+
+    def fake_fetch_diff(base, seq, dest, timeout=30):
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_text(change)
+        return Path(dest)
+
+    monkeypatch.setattr(planet_mod, "latest_sequence", lambda base: 101)
+    monkeypatch.setattr(planet_mod, "fetch_diff", fake_fetch_diff)
+    monkeypatch.setattr(planet_mod, "fetch_state",
+                        lambda base, seq: type("S", (), {"timestamp": "2026-12-01T00:01:00Z"})())
+
+    summary = planet_mod.refresh(planet, "https://example/minute/")
+    assert summary == {"from": 100, "to": 101, "diffs": 1}
+    assert planet_mod.read_state(planet)["sequence"] == 101
+    assert planet_mod.header_timestamp(planet) == "2026-12-01T00:01:00Z"
+
+    objects = planet_mod.lookup(planet, ["node:6588388841"], tmp_path / "out.osm")
+    assert {o.key: o.version for o in objects}["node:6588388841"] == 4
 
 
 def test_refresh_is_a_no_op_when_the_planet_is_current(monkeypatch, tmp_path):
@@ -359,3 +405,18 @@ def test_planetter_refuses_an_unready_planet(conn, tmp_path, capsys):
     rc = pm.main(["--config", str(_job_config(tmp_path, planet)), "--no-refresh"])
     assert rc == 1
     assert "not marked ready" in capsys.readouterr().out
+
+
+def test_planetter_refresh_only_leaves_the_queue_alone(conn, tmp_path, monkeypatch, capsys):
+    import json
+    import overpass_nextgen.planetter as pm
+    calls = []
+    monkeypatch.setattr(pm, "refresh",
+                        lambda planet, base, workdir=None:
+                        calls.append(planet) or {"from": 1, "to": 2, "diffs": 1})
+    rc = pm.main(["--config", str(_job_config(tmp_path, tmp_path / "p.osm.pbf")),
+                  "--refresh-only"])
+    assert rc == 0
+    assert len(calls) == 1
+    assert json.loads(capsys.readouterr().out.strip()) == {
+        "refresh": {"from": 1, "to": 2, "diffs": 1}}

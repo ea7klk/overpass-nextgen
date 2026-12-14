@@ -31,6 +31,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="planet PBF path; defaults to the config's planet_path")
     parser.add_argument("--no-refresh", action="store_true",
                         help="resolve from the planet as-is, without applying diffs")
+    parser.add_argument("--refresh-only", action="store_true",
+                        help="bring the planet to the feed head and exit, even "
+                             "when the queue is empty")
     parser.add_argument("--limit", type=int, default=None,
                         help="resolve at most this many queued keys")
     parser.add_argument("--verbose", action="store_true")
@@ -42,6 +45,17 @@ def main(argv: list[str] | None = None) -> int:
 
     config = load_config(args.config)
     planet = args.planet or config.planet_path
+
+    if args.refresh_only:
+        try:
+            summary = {"refresh": refresh(planet, config.minute_base_url,
+                                          workdir=config.state_dir)}
+        except PlanetError as exc:
+            LOG.error("%s", exc)
+            print(json.dumps({"error": str(exc)}))
+            return 1
+        print(json.dumps(summary))
+        return 0
 
     conn = connect(config.database_url)
     try:

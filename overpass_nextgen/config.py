@@ -34,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "http_timeout_seconds": 30,
     "shim_max_bbox_area_km2": 50_000_000,
     "shim_max_elements": 4000,
+    "planet_path": "/var/lib/overpass-next/planet/planet.osm.pbf",
 }
 
 MIN_INTERVAL_SECONDS = 10.0
@@ -63,6 +64,7 @@ class Config:
     http_timeout_seconds: int = 30
     shim_max_bbox_area_km2: int = 50_000_000
     shim_max_elements: int = 4000
+    planet_path: Path = Path("/var/lib/overpass-next/planet/planet.osm.pbf")
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -134,6 +136,7 @@ def load_config(path: Path | str) -> Config:
 
     values = {**DEFAULTS, **{k: v for k, v in raw.items() if k in Config.__dataclass_fields__}}
     values["state_dir"] = Path(values["state_dir"])
+    values["planet_path"] = Path(values["planet_path"])
     values["request_interval_seconds"] = float(values["request_interval_seconds"])
     extra = {k: v for k, v in raw.items() if k not in Config.__dataclass_fields__}
     return Config(**values, extra=extra)

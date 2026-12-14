@@ -48,10 +48,14 @@ spec:
       storage: 5Gi
 ---
 # The full planet PBF, kept locally as the dependency source after the OSM API
-# was refused. 96.3 GB at 2026-12; the claim is sized for headroom because a
-# pyosmium-up-to-date rewrite needs a second copy transiently (see
-# docs/planet-pbf-as-dependency-source.md). Retained on delete: it takes ~42
-# minutes to download and the resolver cannot work without it.
+# was refused (docs/planet-pbf-as-dependency-source.md). 96.3 GB at 2026-12.
+# The 120Gi request is not enforced: local-path volumes are directories on the
+# node root filesystem with no quota, and the size is really bounded by free
+# space on /dev/md2. That matters because osmium apply-changes rewrites the
+# whole file through a second copy next to it (~96 GB transiently). Retained on
+# delete: it takes ~45 minutes to download and the resolver cannot work without
+# it. A completed download must be checksum-verified and marked ready (the
+# sibling .ready file) before the resolver will touch it; docs/operations.md.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

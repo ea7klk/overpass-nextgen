@@ -159,3 +159,65 @@ spec:
         configMap: {name: overpass-next-config}
       - name: state
         persistentVolumeClaim: {claimName: overpass-next-state}
+---
+# Resolves queued dependencies from the local planet PBF. This replaces the
+# OSM API resolver, which the Foundation refused (docs/policy-compliance.md
+# §3); it makes no network call except the minute replication feed used to
+# bring the planet up to date.
+#
+# Every run that finds a non-empty queue first refreshes the planet to the feed
+# head (osmium apply-changes, ~35 min on 96 GB) and only then answers the whole
+# queue in one osmium getid scan (~15 min). Refreshing first is what makes the
+# answer current; a planet that lagged the diffs could return a stale version
+# of an object, and the minute that changed it has already been applied and
+# forgotten. An empty queue exits in about a second, which most runs will be.
+# docs/planet-pbf-as-dependency-source.md and docs/operations.md.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: overpass-next-planet
+  namespace: radio-overpass-next
+  labels: {app.kubernetes.io/name: overpass-next-planet}
+spec:
+  schedule: "23 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      # The catch-up from a week-old planet takes ~1.5-2 h; a normal run is
+      # minutes or seconds. Long enough for the former, bounded anyway.
+      activeDeadlineSeconds: 14400
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: overpass-next-planet}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          nodeSelector: {kubernetes.io/hostname: spainip-k3s}
+          imagePullSecrets: [{name: registry-credentials}]
+          containers:
+          - name: planet
+            image: ghcr.io/ea7klk/overpass-nextgen-worker:1.3.0
+            imagePullPolicy: IfNotPresent
+            command: ["python", "-m", "overpass_nextgen.planetter", "--config", "/etc/nextgen/nextgen.json"]
+            env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
+            resources:
+              requests: {cpu: 250m, memory: 1Gi}
+              limits: {memory: 6Gi}
+            volumeMounts:
+            - {name: config, mountPath: /etc/nextgen, readOnly: true}
+            - {name: state, mountPath: /var/lib/overpass-next/state}
+            - {name: planet, mountPath: /var/lib/overpass-next/planet}
+          volumes:
+          - name: config
+            configMap: {name: overpass-next-config}
+          - name: state
+            persistentVolumeClaim: {claimName: overpass-next-state}
+          - name: planet
+            persistentVolumeClaim: {claimName: overpass-next-planet}

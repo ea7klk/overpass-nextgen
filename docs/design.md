@@ -346,6 +346,15 @@ the earlier design.
 
 ### RESOLVE — OSM API, decoupled from the write path
 
+> **Superseded 2026-12-14/15.** The OSM Foundation refused read-only API use
+> (`policy-compliance.md` §3), so the API resolver is no longer deployed. The
+> queue is answered from a local full planet PBF with `osmium getid -r` by the
+> `overpass-next-planet` CronJob — same queue, same writer path, same "one
+> transaction per root" split described below; only the source changed. See
+> [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) and
+> [`operations.md`](operations.md#the-planet-resolver). The section below is kept
+> as the design that was built and run until then.
+
 External Overpass is excluded: measured HTTP 502 "at capacity" repeatedly, and
 its own error page directs automated users elsewhere.
 

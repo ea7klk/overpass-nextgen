@@ -172,7 +172,11 @@ def _timestamp(conn) -> str:
 
 def run(mode: str | None, config_path: Path, once: bool = False) -> int:
     import os
-    mode = mode or os.environ.get("WORKER_MODE", "all")
+    # Ingest is the default since 2026-12-14: the OSM Foundation refused the
+    # read-only API, so `resolve`/`all` (which call it) must never be the
+    # accidental default. Dependencies are resolved from the planet PBF by
+    # the overpass-next-planet job (planetter.py); docs/policy-compliance.md.
+    mode = mode or os.environ.get("WORKER_MODE", "ingest")
     if mode not in ("ingest", "resolve", "all"):
         raise ValueError(f"WORKER_MODE must be ingest, resolve or all, got {mode!r}")
     if os.environ.get("WORKER_ENABLED", "1") != "1" and not once:
@@ -254,7 +258,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--mode", default=None, choices=("ingest", "resolve", "all"),
-                        help="defaults to $WORKER_MODE, then 'all'")
+                        help="defaults to $WORKER_MODE, then 'ingest'; resolve/all "
+                             "drive the retired OSM API resolver and are not for deployment")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)

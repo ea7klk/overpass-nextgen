@@ -12,8 +12,8 @@ design. That finding is §3.
 
 | service | what we use it for | governing policy |
 | --- | --- | --- |
-| `planet.openstreetmap.org` | bootstrap PBF, minutely diffs | OSMF Terms of Use; "download service" is the sanctioned bulk path |
-| `api.openstreetmap.org/api/0.6` | enrichment lookups (`/full`, batch id) | **API Usage Policy** |
+| `planet.openstreetmap.org` | bootstrap PBF, minutely diffs, the planet PBF used as the dependency source | OSMF Terms of Use; "download service" is the sanctioned bulk path |
+| `api.openstreetmap.org/api/0.6` | enrichment lookups — **retired 2026-12-14** | **API Usage Policy** |
 | any Overpass instance | nothing (excluded) | Overpass has its own limitations |
 
 The API Usage Policy is explicit that it covers the **editing API**:
@@ -92,10 +92,14 @@ What that means in the running system:
   2026-12-14 at 09:36 UTC; 286 in total, all recorded in `request_log` and
   shown on `/dashboard`;
 - a radio-tagged object whose references the diffs do not carry is no longer
-  fetched. The writer holds the root — it is never written incomplete — and the
-  reference waits in `enrichment_queue` until there is a sanctioned source to
-  resolve it from;
-- the options that remain are in §4; the planet-PBF route is assessed in
+  fetched from the API. The writer holds the root — it is never written
+  incomplete — and the reference waits in `enrichment_queue`;
+- since 2026-12-14 the queue is answered from a local full planet PBF with
+  `osmium`, the bulk path the policy directs heavy users to — the
+  `overpass-next-planet` CronJob and `overpass_nextgen/planet.py`. The only
+  outbound traffic is `planet.openstreetmap.org` (the planet download and the
+  minute replication feed); no request goes to `api.openstreetmap.org`;
+- the options that remain are in §4; what was built is at the end of
   [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md).
 
 ### The position while the answer was pending (2026-12-04) — superseded
@@ -153,7 +157,7 @@ use, which is why §3 comes first.
 | option | cost | downside |
 | --- | --- | --- |
 | **Ask OWG** | an email | **declined, 2026-12-14** — §3 |
-| **Full planet PBF + osmium** — keep a planet PBF, resolve missing refs with `osmium getid -r`, batched | 96 GB disk; ~35 min per batched update; ~15 min per scan | a PBF cannot be updated minutely; assessed in [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) |
+| **Full planet PBF + osmium** — keep a planet PBF, resolve missing refs with `osmium getid -r`, batched | 96 GB disk; ~35 min per batched update; ~15 min per scan | **in service since 2026-12-14** — `overpass-next-planet` CronJob, every 6 h, only when a queue entry is due; a PBF cannot be updated minutely, so refresh and lookup are batched; [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md) |
 | **Keep more local state** — retain a rolling diff window so recent objects are always local | tens of MB | does not help for objects last changed years ago |
 | **Local Overpass instance** fed from the same diffs | we already run one | see §5; it cannot be kept filtered *and* complete cheaply |
 | **Another provider**, per the policy's "Alternative Data Providers" list | varies | new dependency, likely commercial terms |

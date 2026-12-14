@@ -1,6 +1,7 @@
 # Planet PBF as the dependency source
 
-- Status: assessment, 2026-12-14 — nothing built
+- Status: **built, 2026-12-14** — the assessment below is kept as written;
+  what was built is at the end ([What was built](#what-was-built-2026-12-14))
 - Prompted by: the OSM Foundation's refusal of read-only API use
   ([`policy-compliance.md`](policy-compliance.md) §3)
 
@@ -99,3 +100,48 @@ dependency resolution goes from minutes to hours.
 Against nothing: this is the only sanctioned path left, and the only one that
 can answer for objects last touched years ago. If the project continues to
 enrich, it will be with a planet PBF, batched.
+
+## What was built (2026-12-14)
+
+The batched route is in service. It makes no OSM API call; its only outbound
+traffic is the planet download and the minute replication feed.
+
+- **`overpass_nextgen/planet.py`** — `lookup()` runs one `osmium getid -r` over
+  the whole planet for every due queue key and returns each object with its
+  closure, the same payload `/full` used to give. `resolve_pending()` feeds
+  those closures through the existing `apply_diff(..., target=key)` writer path.
+  `refresh()` brings the planet to the feed head with `osmium apply-changes`
+  over the missing minute diffs and records the resulting sequence in a
+  `<planet>.state` file; the sequence of a fresh planet is recovered from its
+  header timestamp by binary search over the feed (`sequence_for`).
+- **`overpass_nextgen/planetter.py`** — the job's entry point. It checks the
+  queue first and exits in about a second when it is empty; otherwise it
+  refreshes the planet, then drains the queue. `--no-refresh` and `--limit`
+  exist for operators.
+- **CronJob `overpass-next-planet`** in
+  [`fleet/radio-overpass-next/workloads.yaml`](../fleet/radio-overpass-next/workloads.yaml)
+  — every 6 hours at minute 23, `concurrencyPolicy: Forbid`. It mounts the full
+  planet PVC (`overpass-next-planet`, 120Gi, retained) and the state PVC (for
+  the diff scratch). The worker stays `WORKER_MODE=ingest`; its API resolver is
+  not deployed.
+- **The planet** is `planet-261207.osm.pbf` in the `overpass-next-planet` volume
+  (`/var/lib/overpass-next/planet/planet.osm.pbf` on the node). Its header
+  timestamp is 2026-12-07T01:00:02Z, which is sequence **7404196**. Downloading
+  it is an operator step: `curl`, then verify the published MD5, then write the
+  sibling `.ready` marker. Both the resolver and the refresher refuse a planet
+  without that marker — a partial download has a valid header and would
+  otherwise be rewritten as if it were whole.
+- **Lag is closed two ways.** `refresh()` runs *before* the lookup, so the
+  planet is at the feed head when it answers. And `resolve_pending()` only
+  considers queue rows whose `first_seen` is at or below the planet's recorded
+  sequence; a row queued by a later diff waits for the next refresh. If an
+  object in the lookup is older than what the database already holds (the
+  worker keeps ingesting during the ~15 minute scan), it is dropped rather than
+  written back, and a queued root older than the queue's version is backed off
+  instead of resolved. Together these replace the `recent_object` store the
+  design above proposed.
+
+The numbers hold: the planet is 96.3 GB, a refresh of a day's diffs is a
+full-file rewrite, and a lookup is one scan. That is why the job runs every six
+hours and only when a queue entry is due — the demand measured before the
+refusal was ~29 lookups/day, so most runs will find an empty queue and exit.

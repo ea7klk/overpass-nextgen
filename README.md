@@ -7,10 +7,12 @@ replication, in both directions — enrichment when dependencies are missing,
 collection when a root is deleted or de-tagged.
 
 Status: **in service at `https://overpass-next.ea7klk.es`**, namespace
-`radio-overpass-next`. Minutely ingestion is on (`WORKER_ENABLED=1`). Enrichment
-is **off**: the OSM Foundation declined the read-only API request on 2026-12-14,
-so the worker runs `WORKER_MODE=ingest`, and a reference its diff does not carry
-waits in `enrichment_queue`.
+`radio-overpass-next`. Minutely ingestion is on (`WORKER_ENABLED=1`). The OSM
+Foundation declined the read-only API request on 2026-12-14, so the worker runs
+`WORKER_MODE=ingest` and never calls `api.openstreetmap.org`; a reference its
+diff does not carry waits in `enrichment_queue` until the
+`overpass-next-planet` CronJob answers it from a local full planet PBF with
+`osmium` (batched, every 6 h, only when the queue is due).
 
 Consumers are `potamap.ea7klk.es` and `hamradiomap.ea7klk.es`, both reading
 `/api/geojson`, and `pota-api`'s OSM reference index. The previous Overpass
@@ -46,7 +48,7 @@ planet.osm.org minute/            one feed, ~65 MB/day
 │   1. fetch diff                                    │
 │   2. extract refs of every radio-tagged object     │
 │   3. TEST    which refs are missing  (SQL, 0.1 ms) │
-│   4. RESOLVE the missing ones        (OSM API)     │
+│   4. RESOLVE missing ones when due  (planet PBF)   │
 │   5. WRITE deps then root, one transaction         │
 │   6. verify completeness, advance cursor           │
 └────────────────────────────────────────────────────┘
@@ -59,18 +61,21 @@ planet.osm.org minute/            one feed, ~65 MB/day
   (/api/interpreter, unchanged)
 ```
 
-No second planet copy after bootstrap. No external Overpass. The public API
-contract does not change.
+No external Overpass. The public API contract does not change. A full planet
+copy now lives on its own claim as the dependency source, refreshed in batches
+by the `overpass-next-planet` CronJob (API refused, 2026-12-14).
 
 ## Why this shape
 
 Four measurements decided it. All are in [`docs/measurements.md`](docs/measurements.md).
 
-1. **The PBF cannot be a lookup source.** A full scan of the 100 GB planet PBF
-   is ~11–28 minutes. Fine for bootstrap, useless for "I need node 22073115 right
-   now".
-2. **The OSM API can.** `GET /api/0.6/nodes?nodes=id1,...` returns up to ~725
-   objects per call in one round trip at ~110 ms. Measured.
+1. **The PBF cannot be a per-object lookup source.** A full scan of the 100 GB
+   planet PBF is ~11–28 minutes. Fine for a batched enrichment job, useless for
+   "I need node 22073115 right now". When the API was refused, the batched job
+   is what was built: `osmium getid -r` answers the whole queue in one scan.
+2. **The OSM API could, while it was allowed.** `GET
+   /api/0.6/nodes?nodes=id1,...` returns up to ~725 objects per call in one
+   round trip at ~110 ms. Measured — and withdrawn on 2026-12-14.
 3. **External Overpass cannot be relied on.** `overpass-api.de` returned
    HTTP 502 "at capacity, all query workers busy" repeatedly, and its own error
    page tells automated users to go elsewhere.
@@ -140,7 +145,7 @@ filtered by centre instead of extent, and the bootstrap loader buffered all
 | [`docs/operations.md`](docs/operations.md) | bootstrap, routine operation, runbook |
 | [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, the OWG refusal, and the 10-second rule |
 | [`docs/owg-email.md`](docs/owg-email.md) | email to the OSMF Operations Working Group — sent, declined |
-| [`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md) | assessing a planet PBF + osmium as the dependency source, after the refusal |
+| [`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md) | the planet PBF + osmium dependency source, built 2026-12-14 |
 | [`docs/issues/`](docs/issues/) | work breakdown |
 
 ## Bootstrap premise
@@ -171,12 +176,14 @@ OSM's usage policy says the editing API is "not for read-only purposes or
 projects". The project asked the OSMF Operations Working Group for guidance, and
 **the request was declined** (2026-12-14).
 
-The resolver is therefore off. The worker runs `WORKER_MODE=ingest`: minutely
-diffs are applied, and no request goes to `api.openstreetmap.org`. What the
-position was while the question was open, and the options that remain, are in
-[`docs/policy-compliance.md`](docs/policy-compliance.md); the planet-PBF route is
-assessed in
-[`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md).
+The API resolver is therefore off. The worker runs `WORKER_MODE=ingest`:
+minutely diffs are applied, and no request goes to `api.openstreetmap.org`.
+Dependencies are resolved from a local planet PBF by the `overpass-next-planet`
+CronJob, the bulk path the policy points heavy users to. What the position was
+while the question was open is in
+[`docs/policy-compliance.md`](docs/policy-compliance.md); what was built is in
+[`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md)
+and [`docs/operations.md`](docs/operations.md).
 
 ## Not in scope
 

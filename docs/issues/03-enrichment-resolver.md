@@ -1,7 +1,12 @@
 # 03 — Enrichment resolver (OSM API)
 
-- Status: **done** — implemented; the resolver is **stopped** since 2026-12-14
-  (the OSM Foundation refused API use)
+- Status: **done, then superseded** — the API resolver is **stopped** since
+  2026-12-14 (the OSM Foundation refused API use) and is no longer deployed.
+  Since 2026-12-14 the queue is answered from a local planet PBF by the
+  `overpass-next-planet` CronJob; see
+  [`docs/planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md)
+  and [`docs/operations.md`](../operations.md#the-planet-resolver). The brief
+  below is kept as written.
 - Blocked by: 01
 - Blocks: 04
 - Risk: **high** — the only network dependency, and the policy does not sanction

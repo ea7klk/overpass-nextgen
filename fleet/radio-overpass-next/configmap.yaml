@@ -9,6 +9,7 @@ data:
       "tag_key_prefix": "communication:amateur_radio",
       "database_url": "env:DATABASE_URL",
       "state_dir": "/var/lib/overpass-next/state",
+      "planet_path": "/var/lib/overpass-next/planet/planet.osm.pbf",
       "minute_base_url": "https://planet.openstreetmap.org/replication/minute/",
       "osm_api_base": "https://api.openstreetmap.org/api/0.6",
       "osm_api_user_agent": "overpass-nextgen/1.0 (+https://github.com/ea7klk/overpass-nextgen; ea7klk@ea7klk.es)",

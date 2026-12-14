@@ -35,6 +35,7 @@ Recorded here so they are not relitigated during implementation:
 | permanently unresolvable root | held indefinitely, surfaced in status, never written incomplete | built, unchanged |
 | old rebuild CronJob | removed after two weeks of clean running | **changed**: deleted with the namespace on the first day; it was already suspended and one `kubectl patch` from rebuilding without the lz4 flag |
 | OSM API use for read-only enrichment | **accepted risk, not sanctioned.** Proceed at ~2-7 req/day with a 10-second request floor. OWG email required before the first production run | **refused 2026-12-14**: decision reversed, resolver stopped (`WORKER_MODE=ingest`) — issue #9 |
+| dependency source after the refusal | full planet PBF + osmium, batched (the policy's bulk route) | **built 2026-12-14**: `overpass-next-planet` CronJob, `overpass_nextgen/planet.py`; every 6 h, no-op when the queue is empty — [`planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md) |
 
 ## Operator action (closed)
 
@@ -43,8 +44,8 @@ email was sent and the answer was a refusal: the read-only API use was denied
 (2026-12-14). The decision to proceed was reversed and the resolver stopped —
 `WORKER_MODE=ingest`, no further requests to `api.openstreetmap.org`.
 
-The draft is kept in [`../owg-email.md`](../owg-email.md). The fallback
-assessment is
+The draft is kept in [`../owg-email.md`](../owg-email.md). The fallback — a
+local planet PBF resolved with `osmium` — was built on 2026-12-14:
 [`../planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md).
 
 ## Numbering

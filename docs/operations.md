@@ -196,6 +196,14 @@ rows wait for the next run. Lookup results older than what the database already
 holds are dropped (the worker ingests concurrently) and a root older than its
 queue version is backed off.
 
+`osmium apply-changes` loads every change file into memory before merging, so
+the job's memory limit must hold the whole catch-up: a week of minute diffs
+decompressed to ~13 GB of XML in this dataset and needed more than 6 GiB of
+buffers. The CronJob allows 16 GiB. If the planet has been left far behind
+(weeks of diffs), a refresh can exceed that; rather than fight it, re-download
+the planet, verify its MD5, delete `planet.osm.pbf.state` and create the
+`.ready` marker again — the sequence is re-derived from the new header.
+
 #### Preparing the planet (operator, once per download)
 
 ```sh

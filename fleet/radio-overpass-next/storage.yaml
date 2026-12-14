@@ -46,3 +46,24 @@ spec:
   resources:
     requests:
       storage: 5Gi
+---
+# The full planet PBF, kept locally as the dependency source after the OSM API
+# was refused. 96.3 GB at 2026-12; the claim is sized for headroom because a
+# pyosmium-up-to-date rewrite needs a second copy transiently (see
+# docs/planet-pbf-as-dependency-source.md). Retained on delete: it takes ~42
+# minutes to download and the resolver cannot work without it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: overpass-next-planet
+  namespace: radio-overpass-next
+  labels:
+    app.kubernetes.io/component: planet
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: retained-local-path
+  resources:
+    requests:
+      storage: 120Gi

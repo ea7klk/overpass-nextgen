@@ -1,10 +1,12 @@
 """Resolving queued references from a planet PBF.
 
-The stand-in "planet" is the 50 MB bootstrap extract at /root/pota_filtered.osm.pbf:
-a real PBF with 5.27M nodes, 153k ways and 6.5k relations. Way 2556770 is in it
-with four nodes, which makes it a complete closure to resolve.
+The stand-in planet is tests/fixtures/planet.osm.pbf: way 2556770 with its four
+nodes, the same real closure a 50 MB extract gave, small enough to commit. Each
+test run works on a private copy so the .ready/.state markers it writes do not
+touch the repository.
 """
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -14,14 +16,19 @@ from tests.conftest import requires_db
 from overpass_nextgen import planet as planet_mod
 from overpass_nextgen.parse import DiffObject
 
-PLANET = Path("/root/pota_filtered.osm.pbf")
+_FIXTURE = Path(__file__).parent / "fixtures" / "planet.osm.pbf"
 WAY = "way:2556770"
-HAS_PLANET = PLANET.exists() and shutil.which("osmium") is not None
+HAS_PLANET = _FIXTURE.exists() and shutil.which("osmium") is not None
 if HAS_PLANET:
-    # The resolver refuses a planet that was not marked complete, and resolves
-    # only queue rows at or below the planet's recorded sequence.
+    # A portable copy: the resolver refuses a planet that is not marked
+    # complete, and resolves only queue rows at or below its recorded sequence.
+    _dir = Path(tempfile.mkdtemp(prefix="planet-test-"))
+    PLANET = _dir / "planet.osm.pbf"
+    shutil.copy(_FIXTURE, PLANET)
     planet_mod.mark_ready(PLANET)
     planet_mod.write_state(PLANET, 7401202, "2026-12-14T00:00:00Z")
+else:
+    PLANET = _FIXTURE
 
 needs_planet = pytest.mark.skipif(
     not HAS_PLANET, reason="no planet PBF fixture or osmium on this host")
@@ -126,6 +133,7 @@ def test_resolve_pending_backs_off_when_the_planet_lacks_the_object(conn):
         assert attempts == 1 and "not found" in error
 
 
+@needs_planet
 def test_resolve_pending_with_an_empty_queue_does_no_work(conn):
     stats = planet_mod.resolve_pending(conn, "communication:amateur_radio", PLANET)
     assert stats == {"queued": 0, "resolved": 0, "missing": 0, "stale": 0,

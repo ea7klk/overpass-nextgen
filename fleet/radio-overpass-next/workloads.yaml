@@ -80,7 +80,7 @@ spec:
       imagePullSecrets: [{name: registry-credentials}]
       containers:
       - name: shim
-        image: ghcr.io/ea7klk/overpass-nextgen-shim:1.4.0
+        image: ghcr.io/ea7klk/overpass-nextgen-shim:1.5.0
         imagePullPolicy: IfNotPresent
         env:
         - name: DATABASE_URL
@@ -131,7 +131,7 @@ spec:
       imagePullSecrets: [{name: registry-credentials}]
       containers:
       - name: worker
-        image: ghcr.io/ea7klk/overpass-nextgen-worker:1.4.0
+        image: ghcr.io/ea7klk/overpass-nextgen-worker:1.5.0
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "overpass_nextgen.worker", "--config", "/etc/nextgen/nextgen.json"]
         env:
@@ -140,11 +140,11 @@ spec:
             secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
         - name: WORKER_ENABLED
           value: "1"
-        # Both loops: apply the minutely diffs, and resolve what they queue.
-        # The OSM Foundation refused read-only API use on 2026-12-14; the owner
-        # directed the resolver back on against that refusal with randomised
-        # 1-4 minute request spacing. Recorded as an accepted risk, not
-        # compliance, in docs/policy-compliance.md §3.
+        # Both loops: apply the minutely diffs, and resolve what they queue
+        # through the public Overpass instance (overpass.openstreetmap.fr).
+        # One queued object per request; successful requests 1-4 minutes apart,
+        # failed ones retried at 15 s doubling with +/-10 s jitter. See
+        # docs/policy-compliance.md and docs/operations.md.
         - name: WORKER_MODE
           value: "all"
         resources:
@@ -158,3 +158,50 @@ spec:
         configMap: {name: overpass-next-config}
       - name: state
         persistentVolumeClaim: {claimName: overpass-next-state}
+---
+# Nightly database compaction: VACUUM (FULL, ANALYZE) returns dead space to the
+# filesystem. It takes an exclusive lock per table, so it runs in the quiet
+# hours as its own CronJob rather than inside the worker loop. The result is
+# written to maintenance_log and shown on /database; a post-run size sample is
+# also recorded so the growth graph shows the drop.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: overpass-next-compact
+  namespace: radio-overpass-next
+  labels: {app.kubernetes.io/name: overpass-next-compact}
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: overpass-next-compact}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          nodeSelector: {kubernetes.io/hostname: spainip-k3s}
+          imagePullSecrets: [{name: registry-credentials}]
+          containers:
+          - name: compact
+            image: ghcr.io/ea7klk/overpass-nextgen-worker:1.5.0
+            imagePullPolicy: IfNotPresent
+            command: ["python", "-m", "overpass_nextgen.compact", "--config", "/etc/nextgen/nextgen.json"]
+            env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: overpass-next-postgis, key: DATABASE_URL}
+            resources:
+              requests: {cpu: 50m, memory: 128Mi}
+              limits: {memory: 512Mi}
+            volumeMounts:
+            - {name: config, mountPath: /etc/nextgen, readOnly: true}
+          volumes:
+          - name: config
+            configMap: {name: overpass-next-config}

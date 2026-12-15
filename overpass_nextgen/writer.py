@@ -310,7 +310,15 @@ def rebuild_relation_geometry(conn: psycopg.Connection, rel_ids: Sequence[int] |
 
 # --- queue / held ---------------------------------------------------------
 
-def enqueue(conn: psycopg.Connection, obj: DiffObject, sequence: int) -> None:
+def enqueue(conn: psycopg.Connection, obj: DiffObject, sequence: int,
+            *, due_immediately: bool = True) -> None:
+    """Queue an object, recording the update sequence that first needed it.
+
+    ``due_immediately`` resets an existing row's retry schedule (the normal case
+    for a new minutely diff). Dependency discovery during a resolution passes
+    False: a child already retrying should keep its backoff instead of being
+    made due again by every parent that mentions it.
+    """
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO enrichment_queue (key, version, first_seen)
@@ -318,8 +326,9 @@ def enqueue(conn: psycopg.Connection, obj: DiffObject, sequence: int) -> None:
                ON CONFLICT (key) DO UPDATE SET
                  version = GREATEST(enrichment_queue.version, EXCLUDED.version),
                  first_seen = LEAST(enrichment_queue.first_seen, EXCLUDED.first_seen),
-                 next_try_at = now()""",
-            (obj.key, obj.version, sequence),
+                 next_try_at = CASE WHEN %s THEN now()
+                                    ELSE enrichment_queue.next_try_at END""",
+            (obj.key, obj.version, sequence, due_immediately),
         )
 
 
@@ -443,6 +452,8 @@ def apply_diff(
     timestamp: str,
     resolve: Resolver | None = None,
     target: str | None = None,
+    queue_sequence: int | None = None,
+    queue_due_now: bool = True,
 ) -> ApplyResult:
     """Apply one diff. Either the whole thing lands or none of it does.
 
@@ -450,6 +461,12 @@ def apply_diff(
     They are separated because the completeness rule needs to know what *will*
     exist, which is only answerable after resolution and after dropping objects
     that cannot be completed.
+
+    When resolving a queued ``target``, ``queue_sequence`` is the update that
+    originally needed it. Objects discovered to be missing are queued with that
+    sequence so the dependency-fetch cost stays attributed to the right update,
+    and with ``queue_due_now=False`` so a child already backing off keeps its
+    schedule.
     """
     result = ApplyResult()
     deleted = deletes(objects)
@@ -555,6 +572,7 @@ def apply_diff(
             break
 
     queued_keys: set[str] = set()
+    queue_seq = sequence if queue_sequence is None else queue_sequence
 
     def queue(obj: DiffObject) -> None:
         """Queue once, however many reasons to."""
@@ -562,7 +580,7 @@ def apply_diff(
         if obj.key in queued_keys:
             return
         queued_keys.add(obj.key)
-        enqueue(conn, obj, sequence)
+        enqueue(conn, obj, queue_seq, due_immediately=queue_due_now)
         result.queued.append(obj.key)
 
     for obj in remaining:

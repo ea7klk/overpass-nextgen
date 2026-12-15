@@ -13,8 +13,9 @@ import html
 from .dashboard import STYLE, fmt_bytes
 from . import chart
 
-NAV = (("Usage", "/dashboard"), ("Updates", "/updates"),
-       ("Queue", "/queue"), ("Database", "/database"))
+NAV = (("Usage", "/dashboard"), ("Usage (old)", "/usage-old"),
+       ("Updates", "/updates"), ("Queue", "/queue"),
+       ("Database", "/database"))
 
 
 def _shell(title: str, subtitle: str, body: list[str]) -> str:
@@ -58,8 +59,11 @@ def render_queue(report: dict) -> str:
         body.append(
             "<p class=note>A queued object is one that something needs but the "
             "database does not hold, or does not hold completely. Each entry is "
-            "one lookup against the OSM API, spaced at least ten seconds apart, "
-            "so a long queue drains slowly by design.</p>"
+            "one lookup against the public Overpass instance, one object per "
+            "request. Successful requests are spaced randomly 60&ndash;240 "
+            "seconds apart; a failed request retries after 15 s, doubling each "
+            "time with &plusmn;10 s jitter (as early as 5 s). Only one request "
+            "is ever in flight.</p>"
         )
 
     if report["entries"]:
@@ -83,7 +87,7 @@ def render_queue(report: dict) -> str:
         body.append(
             "<p class=note>Entities whose lookup kept failing. They are retried "
             "with the queue but are listed separately because a growing held set "
-            "means the upstream API is refusing us, not that the data is "
+            "means the upstream Overpass instance is refusing us, not that the data is "
             "missing.</p>"
         )
         body.append("<table><tr><th>Object<th class=n>Attempts<th class=n>Since"
@@ -149,6 +153,31 @@ def render_database(report: dict) -> str:
         body.append("</table>")
         body.append("<p class=note>Table sizes include indexes and TOAST, so "
                     "they sum to more than the database total.</p>")
+
+    maintenance = report.get("maintenance")
+    body.append("<h2>Nightly compaction</h2>")
+    if maintenance:
+        when = _when(maintenance["ran_at"])
+        if maintenance["ok"]:
+            before = fmt_bytes(maintenance["size_before"] or 0)
+            after = fmt_bytes(maintenance["size_after"] or 0)
+            seconds = maintenance["duration_ms"] / 1000
+            body.append(
+                f'<p>Last <code>VACUUM (FULL, ANALYZE)</code>: '
+                f'<strong>{esc(when)}</strong> &mdash; {esc(before)} &rarr; '
+                f'{esc(after)} in {seconds:.0f} s. It runs nightly and reclaims '
+                f'space left by deleted and updated objects.</p>'
+            )
+        else:
+            body.append(
+                f'<p class=warn>Last compaction at <strong>{esc(when)}</strong> '
+                f'failed: {esc(maintenance.get("error") or "unknown error")}.</p>'
+            )
+    else:
+        body.append(
+            '<p class=note>No compaction has run yet. The nightly CronJob runs '
+            '<code>VACUUM (FULL, ANALYZE)</code> and will report its result here.</p>'
+        )
 
     growth = report.get("growth")
     if growth is not None:
@@ -259,10 +288,10 @@ def render_updates(report: dict) -> str:
         "references of the entities in this update, excluding references that "
         "are themselves entities here &mdash; a tagged sibling is not a "
         "dependency. <strong>Already held</strong> were in the database at that "
-        "moment. <strong>Fetched</strong> counts those retrieved from the OSM "
-        "API: the ones resolved during the update itself, plus the ones queued "
-        "and credited as the resolver reaches them, so the number lags the "
-        "update and can still be growing.</p>"
+        "moment. <strong>Fetched</strong> counts those retrieved from the "
+        "public Overpass instance: the ones resolved during the update itself, "
+        "plus the ones queued and credited as the resolver reaches them, so the "
+        "number lags the update and can still be growing.</p>"
     )
 
     if not report["entries"]:

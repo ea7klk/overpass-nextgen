@@ -16,9 +16,9 @@ import psycopg
 
 COLUMNS = ("requested_at", "endpoint", "status", "bytes", "duration_ms", "outcome")
 
-# record() takes exactly the keys ApiClient reports, so the worker can splat the
-# reporter's entry straight in. Renaming one side silently breaks the volume
-# accounting the OWG email promises, and the worker swallows the TypeError.
+# record() takes exactly the keys the former ApiClient reported, so the
+# historical rows kept their shape. The live Overpass log is in
+# overpass_usage.py; this module is the retired OSM API history.
 
 
 def record(
@@ -57,10 +57,10 @@ def _window(conn, since: dt.timedelta | None) -> dict:
     }
 
 
-# The minimum gap promised to OSM (the lower bound of the randomized 1-4
-# minute spacing). Small gaps are measured against this, and the tolerance
-# exists because a scheduler can deliver a sleeping process a moment early.
-FLOOR_SECONDS = 60.0
+# The floor in force while the OSM API resolver ran: 10 seconds for most of
+# its history (1-4 minutes was only the last day). This page is historical, so
+# its violations are measured against the rule that was actually in force then.
+FLOOR_SECONDS = 10.0
 FLOOR_TOLERANCE = 0.5
 RECENT = dt.timedelta(hours=24)
 

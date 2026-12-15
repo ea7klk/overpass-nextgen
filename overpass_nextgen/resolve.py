@@ -1,166 +1,135 @@
-"""Resolve missing objects from the OSM API.
+"""Resolve one queued OSM object at a time from a public Overpass instance.
 
-Every request passes through one shared ``SpacedLimiter``, never around it. The
-limiter is installed on the transport so no call site can bypass it, including
-retries.
+Each request asks for exactly one queued object plus its **direct** members and
+nothing deeper. A way brings its nodes (they are one level below the way, and
+the writer needs them to build geometry); a relation brings its direct node,
+way and relation members, but not the nodes of those member ways. Anything
+still missing is queued by the writer and fetched in its own request later.
 
-Policy position (docs/policy-compliance.md §3): the OSM Foundation declined
-the read-only API request, and the project owner directed the resolver back on
-with randomised 1-4 minute spacing against that refusal. The OWG email was sent;
-it is tracked as GitHub issue #9. This is an accepted risk, not a finding of
-compliance.
+The request carries a meaningful User-Agent, a Referer naming the project and,
+where the instance asks for it, a ``contact`` query parameter. All requests are
+logged with their outcome so the Usage page can report real volume.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Callable, Iterable, Sequence
+from typing import Callable
 
 from lxml import etree as ET
 
-from .limiter import SpacedLimiter
 from .parse import DiffObject
 
 KINDS = ("node", "way", "relation")
 
 
-class ResolveError(RuntimeError):
-    """Transient: retry later."""
+class OverpassError(RuntimeError):
+    """A request that did not produce a usable Overpass response.
+
+    ``status`` is the HTTP status (0 if the request never got one), ``outcome``
+    is the short label written to the request log, and ``retry_after`` is a
+    server-supplied delay in seconds when it sent one.
+    """
+
+    def __init__(self, message: str, *, status: int = 0,
+                 outcome: str = "error", retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.outcome = outcome
+        self.retry_after = retry_after
 
 
-class RefNotFound(ResolveError):
-    """The object does not exist upstream. Distinct so callers can drop the ref."""
+def build_query(kind: str, object_id: int, timeout: int = 25) -> str:
+    """One object and its direct members, with metadata, in Overpass QL.
 
-
-@dataclass
-class ApiClient:
-    base_url: str
-    user_agent: str
-    referer: str
-    limiter: SpacedLimiter
-    max_connections: int = 2
-    batch_size: int = 500
-    timeout: int = 30
-    sleep: Callable[[float], None] = time.sleep
-    # Called with one dict per request, success or failure. Wire it to
-    # usage.record; the OWG email promises the volume is reportable.
-    on_request: Callable[[dict], None] | None = None
-
-    def _transport(self, url: str) -> bytes:
-        """Perform the request. The only replaceable part; the limiter and the
-        headers live in ``_get`` so neither can be bypassed by a subclass."""
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": self.user_agent,
-                # "If known, a valid HTTP Referer." A server-side worker has no
-                # browsing context, so this identifies the project itself.
-                "Referer": self.referer,
-                "Accept": "application/xml",
-            },
+    The named-set form is deliberate. ``node(r)`` without an input set reads the
+    default set, which is empty after ``->.r``; ``node(r.r)`` reads the relation
+    set itself. The bare ``>`` recursion is avoided because it also descends
+    into the nodes of member ways, which would violate the one-level rule.
+    """
+    if kind == "node":
+        return f"[out:xml][timeout:{timeout}];node(id:{object_id});out meta;"
+    if kind == "way":
+        return (
+            f"[out:xml][timeout:{timeout}];way(id:{object_id})->.w;"
+            "( .w; node(w.w); );out meta;"
         )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise RefNotFound(f"404 for {url}") from exc
-            raise ResolveError(f"HTTP {exc.code} for {url}") from exc
-        except urllib.error.URLError as exc:
-            raise ResolveError(f"network error for {url}: {exc.reason}") from exc
-
-    def _endpoint_name(self, path: str) -> str:
-        """A stable label for reporting: 'nodes', 'ways', 'relation/full'."""
-        head = path.split("?", 1)[0]
-        parts = [p for p in head.split("/") if p]
-        if len(parts) >= 2 and parts[1] == "full":
-            return f"{parts[0]}/full"
-        return parts[0] if parts else "unknown"
-
-    def _get(self, path: str) -> bytes:
-        self.limiter.acquire()          # every request, including retries
-        url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
-        started = time.monotonic()
-        # The wall clock at the moment the request goes out. The log records
-        # when requests *started*: gaps between completions are not evidence of
-        # anything, because a slow response and a quick one can finish together.
-        started_at = dt.datetime.now(dt.timezone.utc)
-        try:
-            payload = self._transport(url)
-        except RefNotFound as exc:
-            self._report(path, 404, 0, started, "not_found", started_at)
-            raise
-        except ResolveError as exc:
-            self._report(path, 0, 0, started, "error", started_at)
-            raise
-        self._report(path, 200, len(payload), started, "ok", started_at)
-        return payload
-
-    def _report(self, path: str, status: int, size: int, started: float,
-                outcome: str, started_at: dt.datetime) -> None:
-        if self.on_request is None:
-            return
-        self.on_request(
-            {
-                "endpoint": self._endpoint_name(path),
-                "status": status,
-                "nbytes": size,
-                "duration_ms": int((time.monotonic() - started) * 1000),
-                "outcome": outcome,
-                "when": started_at,
-            }
+    if kind == "relation":
+        return (
+            f"[out:xml][timeout:{timeout}];relation(id:{object_id})->.r;"
+            "( .r; node(r.r); way(r.r); rel(r.r); );out meta;"
         )
+    raise ValueError(f"unsupported object kind: {kind!r}")
 
-    def _parse(self, payload: bytes) -> list[DiffObject]:
-        root = ET.fromstring(payload)
-        out: list[DiffObject] = []
-        for element in root.iter():
-            if element.tag not in KINDS:
-                continue
-            out.append(
-                DiffObject(
-                    kind=element.tag,
-                    object_id=int(element.get("id")),
-                    version=int(element.get("version") or 0),
-                    action="modify",
-                    tags={
-                        t.get("k", ""): t.get("v", "")
-                        for t in element
-                        if t.tag == "tag" and t.get("k")
-                    },
-                    refs=_refs(element),
-                    element=ET.tostring(element, encoding="utf-8"),
-                )
+
+def parse_overpass(payload: bytes) -> list[DiffObject]:
+    """Parse an Overpass ``out meta`` XML response into DiffObjects.
+
+    Raises OverpassError for anything that is not a clean ``osm`` document:
+    an HTML error page (Overpass sometimes sends errors with HTTP 200), a
+    ``<remark>`` (partial result on timeout), or malformed XML. A partial
+    answer must never be written as if it were complete.
+    """
+    try:
+        root = ET.fromstring(payload, parser=ET.XMLParser(huge_tree=True,
+                                                           resolve_entities=False,
+                                                           no_network=True))
+    except ET.XMLSyntaxError as exc:
+        raise OverpassError(f"unparseable Overpass response: {exc}",
+                            outcome="bad_response") from exc
+    if root.tag != "osm":
+        text = " ".join(t.strip() for t in root.itertext() if t.strip())
+        outcome = "overpass_error"
+        raise OverpassError(f"Overpass returned a non-OSM document: {text[:300]}",
+                            outcome=outcome)
+    remark = root.find(".//remark")
+    if remark is not None:
+        text = (remark.text or "").strip()
+        outcome = "timeout" if "timed out" in text.lower() else "remark"
+        raise OverpassError(f"Overpass remark: {text[:300]}", outcome=outcome)
+
+    objects: list[DiffObject] = []
+    for element in root.iter():
+        if element.tag not in KINDS:
+            continue
+        try:
+            object_id = int(element.get("id"))
+            version = int(element.get("version") or 0)
+        except (TypeError, ValueError):
+            raise OverpassError("Overpass element with unusable id/version",
+                                outcome="bad_response")
+        lat = element.get("lat")
+        lon = element.get("lon")
+        objects.append(
+            DiffObject(
+                kind=element.tag,
+                object_id=object_id,
+                version=version,
+                action="modify",
+                tags={
+                    t.get("k", ""): t.get("v", "")
+                    for t in element
+                    if t.tag == "tag" and t.get("k")
+                },
+                refs=_refs(element),
+                element=ET.tostring(element, encoding="utf-8"),
+                lat=float(lat) if lat is not None else None,
+                lon=float(lon) if lon is not None else None,
             )
-        return out
-
-    def full(self, kind: str, object_id: int) -> list[DiffObject]:
-        """One object, plus everything it references where the API supports it.
-
-        ``{kind}/{id}/full`` exists only for ways and relations. A node has no
-        closure, so ``node/{id}/full`` answers 404 -- and a 404 is read as
-        "deleted upstream", which backs the entry off rather than failing
-        loudly. Every node that ever needed enrichment would have retried once
-        an hour forever, and looked like missing data. Verified against the live
-        API: node/262686 -> 200, node/262686/full -> 404.
-        """
-        suffix = "" if kind == "node" else "/full"
-        return self._parse(self._get(f"{kind}/{object_id}{suffix}"))
-
-    def batch(self, kind: str, ids: Sequence[int]) -> list[DiffObject]:
-        plural = {"node": "nodes", "way": "ways", "relation": "relations"}[kind]
-        joined = ",".join(str(i) for i in ids)
-        return self._parse(self._get(f"{plural}?{plural}={joined}"))
+        )
+    return objects
 
 
 def _refs(element) -> list[str]:
     if element.tag == "way":
-        return [f"node:{nd.get('ref')}" for nd in element if nd.tag == "nd" and nd.get("ref")]
+        return [f"node:{nd.get('ref')}" for nd in element
+                if nd.tag == "nd" and nd.get("ref")]
     if element.tag == "relation":
         return [
             f"{m.get('type')}:{m.get('ref')}"
@@ -170,28 +139,130 @@ def _refs(element) -> list[str]:
     return []
 
 
-def group_refs(refs: Iterable[str]) -> dict[str, list[int]]:
-    grouped: dict[str, list[int]] = {k: [] for k in KINDS}
-    for ref in refs:
-        kind, _, value = ref.partition(":")
-        if kind in grouped and value.isdigit():
-            grouped[kind].append(int(value))
-    return {k: v for k, v in grouped.items() if v}
+def _retry_after(headers: dict[str, str]) -> float | None:
+    raw = headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw.strip()))
+    except ValueError:
+        return None
 
 
-def resolve_refs(client: ApiClient, refs: Iterable[str]) -> list[DiffObject]:
-    """Fetch the given refs. Raises ResolveError if any remains unavailable."""
-    grouped = group_refs(refs)
-    resolved: list[DiffObject] = []
-    for kind, ids in grouped.items():
-        for start in range(0, len(ids), client.batch_size):
-            chunk = ids[start:start + client.batch_size]
-            resolved.extend(client.batch(kind, chunk))
-    return resolved
+@dataclass
+class OverpassClient:
+    base_url: str
+    user_agent: str
+    referer: str
+    contact: str = ""
+    query_timeout: int = 25
+    timeout: int = 45
+    on_request: Callable[[dict], None] | None = None
 
+    def endpoint_name(self) -> str:
+        return urllib.parse.urlsplit(self.base_url).hostname or self.base_url
 
-def resolver_for(client: ApiClient):
-    """Adapt an ApiClient to the writer's ``Resolver`` signature."""
-    def resolve(refs: Sequence[str]) -> list[DiffObject]:
-        return resolve_refs(client, refs)
-    return resolve
+    def _url(self) -> str:
+        parts = urllib.parse.urlsplit(self.base_url)
+        params = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if self.contact:
+            params.append(("contact", self.contact))
+        return urllib.parse.urlunsplit(
+            (parts.scheme, parts.netloc, parts.path,
+             urllib.parse.urlencode(params), parts.fragment)
+        )
+
+    def _transport(self, url: str, body: bytes, headers: dict[str, str],
+                   timeout: float) -> tuple[int, dict[str, str], bytes]:
+        """Perform the POST. The only replaceable part for tests."""
+        request = urllib.request.Request(url, data=body, headers=headers,
+                                         method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                hdrs = {k.lower(): v for k, v in response.headers.items()}
+                return response.status, hdrs, response.read()
+        except urllib.error.HTTPError as exc:
+            hdrs = {k.lower(): v for k, v in (exc.headers or {}).items()}
+            try:
+                payload = exc.read()
+            except Exception:
+                payload = b""
+            return exc.code, hdrs, payload
+
+    def _report(self, *, target: str | None, attempt: int, status: int,
+                nbytes: int, started: float, outcome: str,
+                started_at: dt.datetime) -> None:
+        if self.on_request is None:
+            return
+        self.on_request({
+            "endpoint": self.endpoint_name(),
+            "target": target,
+            "attempt": int(attempt),
+            "status": int(status),
+            "nbytes": int(nbytes),
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            "outcome": outcome,
+            "when": started_at,
+        })
+
+    def fetch_one(self, kind: str, object_id: int, *, target: str | None = None,
+                  attempt: int = 0) -> list[DiffObject]:
+        """Fetch one object and its direct members. May return an empty list."""
+        query = build_query(kind, object_id, self.query_timeout)
+        body = urllib.parse.urlencode({"data": query}).encode("utf-8")
+        headers = {
+            "User-Agent": self.user_agent,
+            # Terms of use ask for an identifying application; a server-side
+            # worker has no browsing context, so the project URL is the
+            # honest Referer. Do not remove it as "unused".
+            "Referer": self.referer,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/osm3s+xml, application/xml;q=0.9, */*;q=0.1",
+        }
+        started = time.monotonic()
+        started_at = dt.datetime.now(dt.timezone.utc)
+        try:
+            status, response_headers, payload = self._transport(
+                self._url(), body, headers, self.timeout)
+        except (socket.timeout, TimeoutError) as exc:
+            self._report(target=target, attempt=attempt, status=0, nbytes=0,
+                         started=started, outcome="timeout", started_at=started_at)
+            raise OverpassError(f"Overpass request timed out: {exc}",
+                                outcome="timeout") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            self._report(target=target, attempt=attempt, status=0, nbytes=0,
+                         started=started, outcome="network", started_at=started_at)
+            raise OverpassError(f"Overpass network error: {exc}",
+                                outcome="network") from exc
+
+        response_headers = {str(k).lower(): v for k, v in (response_headers or {}).items()}
+        if status != 200:
+            if status == 429:
+                outcome = "http_429"
+            elif status >= 500:
+                outcome = "http_5xx"
+            else:
+                outcome = "http_4xx"
+            snippet = payload[:300].decode("utf-8", "replace").strip()
+            self._report(target=target, attempt=attempt, status=status,
+                         nbytes=len(payload), started=started, outcome=outcome,
+                         started_at=started_at)
+            raise OverpassError(
+                f"Overpass HTTP {status}: {snippet}",
+                status=status, outcome=outcome,
+                retry_after=_retry_after(response_headers),
+            )
+
+        try:
+            objects = parse_overpass(payload)
+        except OverpassError as exc:
+            self._report(target=target, attempt=attempt, status=status,
+                         nbytes=len(payload), started=started,
+                         outcome=exc.outcome, started_at=started_at)
+            exc.status = status
+            raise
+        self._report(target=target, attempt=attempt, status=status,
+                     nbytes=len(payload), started=started,
+                     outcome="ok" if objects else "empty",
+                     started_at=started_at)
+        return objects

@@ -34,19 +34,19 @@ Recorded here so they are not relitigated during implementation:
 | planet PBF after bootstrap | kept — it is the only independent recovery source | **reversed 2026-12-06**: deleted with the old namespace, 94 GB. Recovery is now a re-download |
 | permanently unresolvable root | held indefinitely, surfaced in status, never written incomplete | built, unchanged |
 | old rebuild CronJob | removed after two weeks of clean running | **changed**: deleted with the namespace on the first day; it was already suspended and one `kubectl patch` from rebuilding without the lz4 flag |
-| OSM API use for read-only enrichment | **accepted risk, not sanctioned.** Proceed at ~2-7 req/day with a 10-second request floor. OWG email required before the first production run | **refused 2026-12-14**: resolver stopped, then the owner directed it back on the same day with randomized 1–4 minute spacing (`WORKER_MODE=all`) — issue #9 |
-| dependency source after the refusal | full planet PBF + osmium, batched (the policy's bulk route) | **built and removed 2026-12-14**: owner directed the API resolver back on with randomized 1–4 minute spacing; planet file, PVC/PV and CronJob deleted — [`planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md) |
+| OSM API use for read-only enrichment | **accepted risk, not sanctioned.** Proceed at ~2-7 req/day with a 10-second request floor. OWG email required before the first production run | **refused 2026-12-14**: resolver stopped; briefly API/planet fallbacks, then moved to public Overpass 2026-12-15 — issue #9 |
+| dependency source after the refusal | full planet PBF + osmium, batched (the policy's bulk route) | **removed 2026-12-14**; since **2026-12-15** the dependency source is the public Overpass instance `overpass.openstreetmap.fr`, one queued object per request, terms/retries in `docs/policy-compliance.md` §9 — [`planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md) |
 
 ## Operator action (closed)
 
 **GitHub issue #9, the OSMF Operations Working Group email, is closed.** The
 email was sent and the answer was a refusal: the read-only API use was denied
-(2026-12-14). The resolver was stopped, then the owner directed it back on the
-same day with randomized 1–4 minute request spacing (`WORKER_MODE=all`); this is
-an accepted risk, not a sanctioned use.
+(2026-12-14). The resolver was stopped; a planet-PBF fallback was built and
+removed the same day, and on 2026-12-15 the resolver moved to the public
+Overpass instance `overpass.openstreetmap.fr` instead of the OSM API.
 
 The draft is kept in [`../owg-email.md`](../owg-email.md). The planet-PBF
-fallback was built and removed the same day:
+fallback is recorded in
 [`../planet-pbf-as-dependency-source.md`](../planet-pbf-as-dependency-source.md).
 
 ## Numbering

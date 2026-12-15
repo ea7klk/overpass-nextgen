@@ -1,9 +1,10 @@
-"""A one-page usage report.
+"""Usage pages.
 
-Exists because the OWG email promises "volume logging, so I can show you actual
-usage if you ask". The audience is a person reading it once and possibly
-pasting a CSV into an email, so: no JavaScript, no external assets, no build
-step, and the numbers stated in words as well as drawn.
+``render_overpass`` is the current page: every outbound request to the public
+Overpass instance, one object per request, with the retry and successful-request
+spacing rules. ``render_old`` is the historical OSM API page, kept because the
+request log is the record the OWG conversation was about. Both are plain HTML:
+no JavaScript, no external assets, numbers stated in words as well as drawn.
 """
 
 from __future__ import annotations
@@ -45,6 +46,12 @@ a{color:#0645ad}
 .ranges a.on{font-weight:600;text-decoration:none;color:#123}
 """
 
+_NAV = ("<a href=/dashboard>Usage</a> &middot; "
+        "<a href=/usage-old>Usage (old)</a> &middot; "
+        "<a href=/updates>Updates</a> &middot; "
+        "<a href=/queue>Queue</a> &middot; "
+        "<a href=/database>Database</a>")
+
 
 def fmt_bytes(n: int) -> str:
     for unit in ("B", "KiB", "MiB", "GiB"):
@@ -54,15 +61,75 @@ def fmt_bytes(n: int) -> str:
     return f"{n} B"
 
 
-def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
+def _window_table(summary: dict, e: list[str], with_retries: bool) -> None:
+    if with_retries:
+        e.append("<table><tr><th>Window<th class=n>Requests<th class=n>OK"
+                 "<th class=n>Retries<th class=n>Bytes<th class=n>Mean latency</tr>")
+    else:
+        e.append("<table><tr><th>Window<th class=n>Requests<th class=n>Bytes"
+                 "<th class=n>Mean latency</tr>")
+    for label, key in (("Last 24 hours", "last_24h"), ("Last 7 days", "last_7d"),
+                       ("Last 30 days", "last_30d"), ("All time", "total")):
+        w = summary[key]
+        latency = f'{w["mean_duration_ms"]} ms' if w.get("mean_duration_ms") else "-"
+        if with_retries:
+            e.append(f'<tr><td>{label}<td class=n>{w["requests"]}'
+                     f'<td class=n>{w["ok"]}<td class=n>{w["retries"]}'
+                     f'<td class=n>{fmt_bytes(w["bytes"])}'
+                     f'<td class=n>{latency}</tr>')
+        else:
+            e.append(f'<tr><td>{label}<td class=n>{w["requests"]}'
+                     f'<td class=n>{fmt_bytes(w["bytes"])}'
+                     f'<td class=n>{latency}</tr>')
+    e.append("</table>")
+
+
+def _gap_lines(summary: dict, e: list[str], esc, label_success: str,
+               unit: str) -> None:
+    floor = summary.get("floor_seconds", 60.0)
+    gaps = summary.get("gaps") or {}
+
+    def line(label, stats, verdict_too):
+        if not stats or stats.get("min_gap") is None:
+            e.append(f"<p>{label}: fewer than two requests, no gap to measure.</p>")
+            return
+        gap = stats["min_gap"]
+        ok = gap >= floor - 0.5
+        text = f"<p>{label}: <strong class={'good' if ok else 'warn'}>{gap:.1f}s</strong>"
+        if verdict_too:
+            text += (" &mdash; in line with the "
+                     f"{floor:.0f}-second {unit}" if ok
+                     else f" &mdash; BELOW the {floor:.0f}-second {unit}")
+        if stats.get("violations"):
+            text += (f" ({stats['violations']} below the {floor:.0f}-second {unit}, "
+                     f"most recently {esc(stats.get('last_violation') or 'unknown')})")
+        e.append(text + ".</p>")
+
+    since = gaps.get("since_last_breach")
+    if since:
+        line(f"Since the last gap below the minimum "
+             f"({esc(since.get('after') or 'unknown')})", since, True)
+    else:
+        line(f"Smallest gap between consecutive {label_success}, last hour",
+             gaps.get("last_hour"), True)
+    line("Last 24 hours", gaps.get("last_24h"), False)
+    if (gaps.get("all_time") or {}).get("violations"):
+        line("All time", gaps.get("all_time"), False)
+
+
+def render_overpass(summary: dict, daily: list[dict], recent: list[dict]) -> str:
     esc = html.escape
     total = summary["total"]["requests"]
-    e = [f"<!doctype html><html lang=en><head><meta charset=utf-8>",
+    endpoints = ", ".join(sorted(summary.get("by_endpoint") or {})) or "the configured instance"
+    e = ["<!doctype html><html lang=en><head><meta charset=utf-8>",
          '<link rel="icon" href="/favicon.ico" sizes="any">',
-         "<title>OSM API usage</title>", f"<style>{STYLE}</style></head><body>",
-         "<h1>OSM API usage</h1>",
+         "<title>Overpass API usage</title>", f"<style>{STYLE}</style></head><body>",
+         "<h1>Overpass API usage</h1>",
          '<p class=sub>Every outbound request from this service to '
-         '<code>api.openstreetmap.org</code>, recorded as it is made.</p>']
+         f'<code>{esc(endpoints)}</code>, recorded as it is made. One queued object '
+         'per request; successful requests are spaced randomly 1&ndash;4 minutes '
+         'apart, and failed ones retry after 15 s, doubling, with &plusmn;10 s '
+         'jitter. At most one request is in flight.</p>']
 
     if total == 0:
         e.append('<p class=empty>No requests recorded yet. The worker is either '
@@ -70,51 +137,101 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                  'fills as soon as the first lookup happens.</p>')
     else:
         e.append("<h2>Total</h2>")
+        e.append(f'<p><span class=big>{total}</span> requests '
+                 f'({summary.get("retries", 0)} retries), '
+                 f'{fmt_bytes(summary["total"]["bytes"])} received, since '
+                 f'{esc(summary["first_request"] or "start")}.</p>')
+        _window_table(summary, e, with_retries=True)
+
+        if summary.get("by_outcome"):
+            e.append("<h2>Outcomes</h2><table><tr><th>Outcome"
+                     "<th class=n>Requests<th class=n>Bytes</tr>")
+            for name, row in sorted(summary["by_outcome"].items(),
+                                    key=lambda kv: -kv[1]["requests"]):
+                e.append(f'<tr><td>{esc(name)}<td class=n>{row["requests"]}'
+                         f'<td class=n>{fmt_bytes(row["bytes"])}</tr>')
+            e.append("</table>")
+
+        e.append("<h2>Spacing between successful requests</h2>")
+        _gap_lines(summary, e, esc, "successful requests", "minimum gap")
+
+    if daily:
+        e.append("<h2>Requests per day</h2><table><tr><th>Day<th class=n>Requests"
+                 "<th class=n>Failed<th class=n>Bytes<th></tr>")
+        busiest = max(d["requests"] for d in daily) or 1
+        for row in daily:
+            width = int(100 * row["requests"] / busiest)
+            e.append(f'<tr><td>{esc(row["day"])}<td class=n>{row["requests"]}'
+                     f'<td class=n>{row.get("failures", 0)}'
+                     f'<td class=n>{fmt_bytes(row["bytes"])}'
+                     f'<td><span class=bar style="width:{width}%"></span></tr>')
+        e.append("</table>")
+
+    if recent and total:
+        e.append("<h2>By endpoint</h2><table><tr><th>Endpoint<th class=n>Requests"
+                 "<th class=n>Bytes</tr>")
+        for name, row in sorted(summary["by_endpoint"].items(),
+                                key=lambda kv: -kv[1]["requests"]):
+            e.append(f'<tr><td>{esc(name)}<td class=n>{row["requests"]}'
+                     f'<td class=n>{fmt_bytes(row["bytes"])}</tr>')
+        e.append("</table>")
+
+        e.append("<h2>Most recent</h2><table><tr><th>Time<th>Target"
+                 "<th class=n>Attempt<th class=n>Status<th>Outcome"
+                 "<th class=n>Bytes<th class=n>Duration</tr>")
+        for row in recent[:50]:
+            e.append(f'<tr><td class=w>{esc(str(row["timestamp"]))}'
+                     f'<td>{esc(str(row.get("target") or ""))}'
+                     f'<td class=n>{row.get("attempt", 1)}'
+                     f'<td class=n>{row["status"]}'
+                     f'<td>{esc(str(row["outcome"]))}'
+                     f'<td class=n>{row["bytes"]}'
+                     f'<td class=n>{row["duration_ms"]} ms</tr>')
+        e.append("</table>")
+
+    e.append("<footer>" + _NAV + " &middot; Raw data: "
+             "<a href=/api/usage.json>/api/usage.json</a> &middot; "
+             "<a href=/api/usage.csv>/api/usage.csv</a> (CSV export for pasting "
+             "into correspondence).</footer>")
+    e.append("</body></html>")
+    return "".join(e)
+
+
+def render_old(summary: dict, daily: list[dict], recent: list[dict]) -> str:
+    """The historical OSM API usage page (no new requests are made to it)."""
+    esc = html.escape
+    total = summary["total"]["requests"]
+    e = ["<!doctype html><html lang=en><head><meta charset=utf-8>",
+         '<link rel="icon" href="/favicon.ico" sizes="any">',
+         "<title>OSM API usage (old)</title>", f"<style>{STYLE}</style></head><body>",
+         "<h1>OSM API usage (old)</h1>",
+         '<p class=sub>Historical outbound requests from this service to '
+         '<code>api.openstreetmap.org</code>, made before the resolver moved to a '
+         'public Overpass instance on 2026-12-15. The table is kept as the record '
+         'of the requests; no new request is sent here.</p>']
+
+    if total == 0:
+        e.append('<p class=empty>No requests recorded. This page is the history '
+                 'of the former OSM API resolver; it stays empty if that resolver '
+                 'never ran.</p>')
+    else:
+        e.append("<h2>Total</h2>")
         e.append(f'<p><span class=big>{total}</span> requests, '
                  f'{fmt_bytes(summary["total"]["bytes"])} received, since '
                  f'{esc(summary["first_request"] or "start")}.</p>')
-        e.append("<table><tr><th>Window<th class=n>Requests<th class=n>Bytes"
-                 "<th class=n>Mean latency</tr>")
-        for label, key in (("Last 24 hours", "last_24h"), ("Last 7 days", "last_7d"),
-                           ("Last 30 days", "last_30d"), ("All time", "total")):
-            w = summary[key]
-            latency = f'{w["mean_duration_ms"]} ms' if w["mean_duration_ms"] else "-"
-            e.append(f'<tr><td>{label}<td class=n>{w["requests"]}'
-                     f'<td class=n>{fmt_bytes(w["bytes"])}<td class=n>{latency}</tr>')
-        e.append("</table>")
+        _window_table(summary, e, with_retries=False)
 
-        floor = summary.get("floor_seconds", 60.0)
-        gaps = summary.get("gaps") or {}
+        if summary.get("by_outcome"):
+            e.append("<h2>Outcomes</h2><table><tr><th>Outcome"
+                     "<th class=n>Requests<th class=n>Bytes</tr>")
+            for name, row in sorted(summary["by_outcome"].items(),
+                                    key=lambda kv: -kv[1]["requests"]):
+                e.append(f'<tr><td>{esc(name)}<td class=n>{row["requests"]}'
+                         f'<td class=n>{fmt_bytes(row["bytes"])}</tr>')
+            e.append("</table>")
 
-        def line(label, stats, verdict_too):
-            if not stats or stats.get("min_gap") is None:
-                e.append(f"<p>{label}: fewer than two requests, no gap to measure.</p>")
-                return
-            gap = stats["min_gap"]
-            ok = gap >= floor - 0.5
-            text = f"<p>{label}: <strong class={'good' if ok else 'warn'}>{gap:.1f}s</strong>"
-            if verdict_too:
-                text += (" &mdash; in line with the "
-                         f"{floor:.0f}-second floor" if ok
-                         else f" &mdash; BELOW the {floor:.0f}-second floor")
-            if stats.get("violations"):
-                text += (f" ({stats['violations']} below the floor, most recently "
-                         f"{esc(stats.get('last_violation') or 'unknown')})")
-            e.append(text + ".</p>")
-
-        # Current behaviour first: that is the question an operator is asking.
-        # "Since the last breach" is the sharpest form of it, and cannot hide
-        # anything -- a new breach moves the anchor forward.
-        since = gaps.get("since_last_breach")
-        if since:
-            line(f"Since the last gap below the floor "
-                 f"({esc(since.get('after') or 'unknown')})", since, True)
-        else:
-            line("Smallest gap between consecutive requests, last hour",
-                 gaps.get("last_hour"), True)
-        line("Last 24 hours", gaps.get("last_24h"), False)
-        if (gaps.get("all_time") or {}).get("violations"):
-            line("All time", gaps.get("all_time"), False)
+        e.append("<h2>Spacing between requests</h2>")
+        _gap_lines(summary, e, esc, "requests", "floor")
 
     if daily:
         e.append("<h2>Requests per day</h2><table><tr><th>Day<th class=n>Requests"
@@ -127,7 +244,7 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                      f'<td><span class=bar style="width:{width}%"></span></tr>')
         e.append("</table>")
 
-    if recent:
+    if recent and total:
         e.append("<h2>By endpoint</h2><table><tr><th>Endpoint<th class=n>Requests"
                  "<th class=n>Bytes</tr>")
         for name, row in sorted(summary["by_endpoint"].items(),
@@ -146,13 +263,8 @@ def render(summary: dict, daily: list[dict], recent: list[dict]) -> str:
                      f'<td class=n>{row["duration_ms"]} ms</tr>')
         e.append("</table>")
 
-    e.append("<footer><a href=/updates>Updates</a> &middot; "
-             "<a href=/queue>Queue</a> &middot; "
-             "<a href=/database>Database</a> &middot; "
-             "Raw data: <a href=/api/usage.json>/api/usage.json</a> &middot; "
-             "<a href=/api/usage.csv>/api/usage.csv</a> (CSV export for pasting into "
-             "correspondence). Requests are spaced randomly between 1 and 4 "
-             "minutes apart by design; see the policy notes in the project "
-             "repository.</footer>")
+    e.append("<footer>" + _NAV + " &middot; Raw data: "
+             "<a href=/api/usage-old.json>/api/usage-old.json</a> &middot; "
+             "<a href=/api/usage-old.csv>/api/usage-old.csv</a></footer>")
     e.append("</body></html>")
     return "".join(e)

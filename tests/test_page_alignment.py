@@ -137,7 +137,7 @@ def client(conn):
         yield c
 
 
-@pytest.mark.parametrize("path", ["/dashboard", "/updates", "/queue", "/database"])
+@pytest.mark.parametrize("path", ["/dashboard", "/usage-old", "/updates", "/queue", "/database"])
 def test_every_page_ships_the_alignment_rules(client, path):
     """One stylesheet serves all four pages; a page missing it would be unstyled."""
     body = client.get(path).text
@@ -150,7 +150,7 @@ def test_dashboard_subtitle_has_no_stray_character():
     separate the heading from its table."""
     from overpass_nextgen.shim import dashboard as dash
 
-    html = dash.render(
+    html = dash.render_overpass(
         {"total": {"requests": 0, "bytes": 0}, "last_24h": {}, "last_7d": {},
          "last_30d": {}, "first_request": None, "by_endpoint": {},
          "floor_seconds": 10.0, "gaps": {}},

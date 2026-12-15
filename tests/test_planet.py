@@ -447,9 +447,10 @@ def _job_config(tmp_path, planet):
         "state_dir": str(tmp_path / "state"),
         "minute_base_url": "https://example.invalid/minute/",
         "planet_path": str(planet),
-        "osm_api_base": "https://example.invalid/api/0.6",
-        "osm_api_user_agent": "test",
-        "osm_api_referer": "https://example.org",
+        "overpass_base_url": "https://example.invalid/api/interpreter",
+        "overpass_user_agent": "test",
+        "overpass_referer": "https://example.org",
+        "overpass_contact": "a@example.org",
         "request_interval_min_seconds": 60,
         "request_interval_max_seconds": 240,
     }))

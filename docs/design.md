@@ -346,15 +346,16 @@ the earlier design.
 
 ### RESOLVE — OSM API, decoupled from the write path
 
-> **Status 2026-12-14.** The OSM Foundation refused read-only API use
-> (`policy-compliance.md` §3). A planet-PBF resolver was built and briefly
-> deployed that day, then removed when the project owner directed the API
-> resolver back on against the refusal, with spacing drawn randomly from 1 to
-> 4 minutes (60–240 s) instead of the fixed 10-second floor. The component
-> below is the API resolver as deployed; read "10 seconds" as the historical
-> floor and 60–240 s random as the current spacing. The planet PBF, its PVC and
-> PV and its CronJob were deleted; see
-> [`planet-pbf-as-dependency-source.md`](planet-pbf-as-dependency-source.md).
+> **Status 2026-12-15 — moved to Overpass.** The OSM Foundation refused
+> read-only API use (`policy-compliance.md` §3), and the resolver now uses the
+> public Overpass instance `overpass.openstreetmap.fr`: one queued object per
+> request, one dependency level, retries at 15 s doubling with ±10 s jitter,
+> successful requests 60–240 s apart, one request in flight via a database
+> advisory lock. The planet-PBF fallback was built and removed on 2026-12-14.
+> The section below is kept as the historical OSM API design; see
+> [`policy-compliance.md`](policy-compliance.md) §9 and
+> [`operations.md`](operations.md#enrichment-overpass-instance-spacing-and-retries)
+> for the current implementation.
 
 External Overpass is excluded: measured HTTP 502 "at capacity" repeatedly, and
 its own error page directs automated users elsewhere.

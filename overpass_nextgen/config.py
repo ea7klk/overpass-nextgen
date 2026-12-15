@@ -18,18 +18,17 @@ REQUIRED = (
     "database_url",
     "state_dir",
     "minute_base_url",
-    "osm_api_base",
-    "osm_api_user_agent",
-    "osm_api_referer",
+    "overpass_base_url",
+    "overpass_user_agent",
+    "overpass_referer",
+    "overpass_contact",
 )
 
 DEFAULTS: dict[str, Any] = {
-    "osm_api_max_connections": 2,
-    "osm_api_batch_size": 500,
     "max_resolve_depth": 4,
     "retry_initial_seconds": 15,
     "retry_max_seconds": 900,
-    "max_resolve_attempts": 20,
+    "retry_jitter_seconds": 10,
     "http_timeout_seconds": 30,
     "shim_max_bbox_area_km2": 50_000_000,
     "shim_max_elements": 4000,
@@ -38,11 +37,10 @@ DEFAULTS: dict[str, Any] = {
     "request_interval_max_seconds": 240.0,
 }
 
-# Request spacing is a random draw from [min, max]. The owner asked for at
-# least one minute and at most four between requests, with no fixed cadence.
+# Spacing between successful Overpass requests is a random draw from [min, max].
+# The owner asked for the same 1-4 minute window as before.
 MIN_INTERVAL_SECONDS = 60.0
 MAX_INTERVAL_SECONDS = 240.0
-MAX_CONNECTIONS = 2
 
 
 class ConfigError(ValueError):
@@ -55,22 +53,25 @@ class Config:
     database_url: str
     state_dir: Path
     minute_base_url: str
-    osm_api_base: str
-    osm_api_user_agent: str
-    osm_api_referer: str
+    overpass_base_url: str
+    overpass_user_agent: str
+    overpass_referer: str
+    overpass_contact: str
     request_interval_min_seconds: float = 60.0
     request_interval_max_seconds: float = 240.0
-    osm_api_max_connections: int = 2
-    osm_api_batch_size: int = 500
     max_resolve_depth: int = 4
-    retry_initial_seconds: int = 15
-    retry_max_seconds: int = 900
-    max_resolve_attempts: int = 20
+    retry_initial_seconds: float = 15
+    retry_max_seconds: float = 900
+    retry_jitter_seconds: float = 10
     http_timeout_seconds: int = 30
     shim_max_bbox_area_km2: int = 50_000_000
     shim_max_elements: int = 4000
     planet_path: Path = Path("/var/lib/overpass-next/planet/planet.osm.pbf")
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _validate(raw: dict[str, Any]) -> list[str]:
@@ -80,26 +81,24 @@ def _validate(raw: dict[str, Any]) -> list[str]:
     if missing:
         errors.append("missing required keys: " + ", ".join(sorted(missing)))
 
-    for key in ("tag_key_prefix", "database_url", "minute_base_url", "osm_api_base",
-                "osm_api_user_agent", "osm_api_referer", "state_dir"):
+    for key in ("tag_key_prefix", "database_url", "minute_base_url",
+                "overpass_base_url", "overpass_user_agent", "overpass_referer",
+                "overpass_contact", "state_dir"):
         if key in raw and not isinstance(raw[key], str):
             errors.append(f"{key} must be a string, got {type(raw[key]).__name__}")
         elif key in raw and isinstance(raw[key], str) and not raw[key].strip():
             errors.append(f"{key} must not be empty")
 
-    conns = raw.get("osm_api_max_connections", DEFAULTS["osm_api_max_connections"])
-    if not isinstance(conns, int) or conns < 1 or conns > MAX_CONNECTIONS:
-        errors.append(
-            f"osm_api_max_connections must be 1..{MAX_CONNECTIONS} "
-            f"(OSM policy caps download threads at 2), got {conns!r}"
-        )
+    base_url = raw.get("overpass_base_url")
+    if isinstance(base_url, str) and base_url.strip() and not base_url.startswith(("http://", "https://")):
+        errors.append(f"overpass_base_url must be an http(s) URL, got {base_url!r}")
 
     low = raw.get("request_interval_min_seconds",
                   DEFAULTS["request_interval_min_seconds"])
     high = raw.get("request_interval_max_seconds",
                    DEFAULTS["request_interval_max_seconds"])
-    low_ok = isinstance(low, (int, float)) and not isinstance(low, bool)
-    high_ok = isinstance(high, (int, float)) and not isinstance(high, bool)
+    low_ok = _number(low)
+    high_ok = _number(high)
     if not low_ok:
         errors.append("request_interval_min_seconds must be a number")
     if not high_ok:
@@ -121,11 +120,23 @@ def _validate(raw: dict[str, Any]) -> list[str]:
                 f"request_interval_min_seconds ({low!r})"
             )
 
-    batch = raw.get("osm_api_batch_size", DEFAULTS["osm_api_batch_size"])
-    if not isinstance(batch, int) or not 1 <= batch <= 700:
+    initial = raw.get("retry_initial_seconds", DEFAULTS["retry_initial_seconds"])
+    maximum = raw.get("retry_max_seconds", DEFAULTS["retry_max_seconds"])
+    jitter = raw.get("retry_jitter_seconds", DEFAULTS["retry_jitter_seconds"])
+    if not _number(initial) or initial <= 0:
+        errors.append(f"retry_initial_seconds must be > 0, got {initial!r}")
+    if not _number(maximum) or maximum <= 0:
+        errors.append(f"retry_max_seconds must be > 0, got {maximum!r}")
+    if _number(initial) and _number(maximum) and maximum < initial:
         errors.append(
-            f"osm_api_batch_size must be 1..700 (measured URI ceiling ~725), got {batch!r}"
+            f"retry_max_seconds ({maximum!r}) must be >= retry_initial_seconds ({initial!r})"
         )
+    if not _number(jitter) or jitter < 0:
+        errors.append(f"retry_jitter_seconds must be >= 0, got {jitter!r}")
+
+    timeout = raw.get("http_timeout_seconds", DEFAULTS["http_timeout_seconds"])
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+        errors.append(f"http_timeout_seconds must be a positive integer, got {timeout!r}")
 
     return errors
 
@@ -161,5 +172,8 @@ def load_config(path: Path | str) -> Config:
     values["planet_path"] = Path(values["planet_path"])
     values["request_interval_min_seconds"] = float(values["request_interval_min_seconds"])
     values["request_interval_max_seconds"] = float(values["request_interval_max_seconds"])
+    values["retry_initial_seconds"] = float(values["retry_initial_seconds"])
+    values["retry_max_seconds"] = float(values["retry_max_seconds"])
+    values["retry_jitter_seconds"] = float(values["retry_jitter_seconds"])
     extra = {k: v for k, v in raw.items() if k not in Config.__dataclass_fields__}
     return Config(**values, extra=extra)

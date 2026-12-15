@@ -8,19 +8,22 @@ collection when a root is deleted or de-tagged.
 
 Status: **in service at `https://overpass-next.ea7klk.es`**, namespace
 `radio-overpass-next`. Minutely ingestion and enrichment are both on
-(`WORKER_MODE=all`): the OSM Foundation declined the read-only API request on
-2026-12-14, and the project owner directed the resolver back on against that
-refusal, with request spacing drawn randomly from 1 to 4 minutes. The planet
-PBF built during the brief fallback was deleted with its claim on 2026-12-14.
+(`WORKER_MODE=all`). The OSM API is no longer used (the OSM Foundation declined
+read-only API use on 2026-12-14); the dependency source is the public Overpass
+instance `https://overpass.openstreetmap.fr/api/interpreter` since 2026-12-15.
+Lookups are one queued object per request, one dependency level deep, with
+successful requests spaced randomly 1–4 minutes apart and failures retried at
+15 s doubling with ±10 s jitter. The `overpass-next-planet` CronJob, PVC and PV
+were removed on 2026-12-14.
 
 Consumers are `potamap.ea7klk.es` and `hamradiomap.ea7klk.es`, both reading
 `/api/geojson`, and `pota-api`'s OSM reference index. The previous Overpass
 instance was retired on 2026-12-06.
 
 The email to the OSMF Operations Working Group was sent, and the request was
-declined. `docs/policy-compliance.md` records the refusal and the owner's
-decision to use the API anyway; the planet-PBF fallback was built and removed
-the same day
+declined. `docs/policy-compliance.md` records the refusal, the move to the
+public Overpass instance on 2026-12-15, its terms and candidate comparison; the
+planet-PBF fallback was built and removed on 2026-12-14
 ([`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md)).
 
 ## The problem in one paragraph
@@ -48,7 +51,7 @@ planet.osm.org minute/            one feed, ~65 MB/day
 │   1. fetch diff                                    │
 │   2. extract refs of every radio-tagged object     │
 │   3. TEST    which refs are missing  (SQL, 0.1 ms) │
-│   4. RESOLVE missing ones            (OSM API)     │
+│   4. RESOLVE missing ones          (Overpass)      │
 │   5. WRITE deps then root, one transaction         │
 │   6. verify completeness, advance cursor           │
 └────────────────────────────────────────────────────┘
@@ -61,24 +64,21 @@ planet.osm.org minute/            one feed, ~65 MB/day
   (/api/interpreter, unchanged)
 ```
 
-No external Overpass. The public API contract does not change. Requests to the
-OSM API are spaced randomly between 1 and 4 minutes apart (owner direction,
-2026-12-14; the OSMF refusal and the risk are recorded in
-`docs/policy-compliance.md`).
+The public API contract does not change. The resolver talks to a public
+Overpass instance, not the OSM editing API; its instance choice and terms are in
+`docs/policy-compliance.md` §9. The old OSM API request history remains visible
+on the Usage (old) page.
 
 ## Why this shape
 
 Four measurements decided it. All are in [`docs/measurements.md`](docs/measurements.md).
 
 1. **The PBF cannot be a per-object lookup source.** A full scan of the 100 GB
-   planet PBF is ~11–28 minutes. Fine for a batched enrichment job, useless for
-   "I need node 22073115 right now". A planet-PBF fallback was built on
-   2026-12-14 and removed the same day; the full planet is deleted.
-2. **The OSM API does the lookup.** `GET
-   /api/0.6/nodes?nodes=id1,...` returns up to ~725 objects per call in one
-   round trip at ~110 ms. Measured. The OSM Foundation declined read-only API
-   use on 2026-12-14; the owner directed its continued use at a random 1–4
-   minute spacing, recorded as an accepted risk in `docs/policy-compliance.md`.
+   planet PBF is ~11–28 minutes. A planet-PBF fallback was built and removed on
+   2026-12-14; the full planet is deleted.
+2. **Overpass does the lookup.** The public read-only API is queried one object
+   at a time, one dependency level per request. The OSM editing API was
+   abandoned after the Foundation declined read-only use on 2026-12-14.
 3. **External Overpass cannot be relied on.** `overpass-api.de` returned
    HTTP 502 "at capacity, all query workers busy" repeatedly, and its own error
    page tells automated users to go elsewhere.
@@ -111,9 +111,10 @@ Fleet manages this through workspace `ea7klk`, path `fleet/radio-overpass-next`.
 | --- | --- |
 | `overpass-next-postgis` | StatefulSet, PostGIS 16/3.4, `retained-local-path` PVC |
 | `overpass-next-shim` | 1 replica, `/api/interpreter` at `overpass-next.ea7klk.es` |
-| usage dashboard | `/dashboard` — OSM API request volume, with CSV export |
+| usage dashboard | `/dashboard` — Overpass request volume, retries, outcomes, spacing; CSV export |
+| usage (old) | `/usage-old` — historical OSM API request log |
 | update log | `/updates` — diffs received per period, and what each one that touched the dataset changed |
-| growth graph | `/database` — size over time from first population, zoomable |
+| growth graph + compaction | `/database` — size over time from first population, zoomable; last nightly compaction |
 | `overpass-next-worker` | 1 replica, idling until `WORKER_ENABLED=1` |
 
 The database password is a SealedSecret; `database_config` names it as
@@ -146,7 +147,7 @@ filtered by centre instead of extent, and the bootstrap loader buffered all
 | [`docs/design.md`](docs/design.md) | architecture, correctness argument, failure modes |
 | [`docs/measurements.md`](docs/measurements.md) | every empirical number, with how it was obtained |
 | [`docs/operations.md`](docs/operations.md) | bootstrap, routine operation, runbook |
-| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, the OWG refusal, and the owner's 1–4 minute random spacing |
+| [`docs/policy-compliance.md`](docs/policy-compliance.md) | OSM service terms, the Overpass instance choice and terms, retry/spacing rules |
 | [`docs/owg-email.md`](docs/owg-email.md) | email to the OSMF Operations Working Group — sent, declined |
 | [`docs/planet-pbf-as-dependency-source.md`](docs/planet-pbf-as-dependency-source.md) | the planet PBF + osmium fallback, built and removed 2026-12-14 |
 | [`docs/issues/`](docs/issues/) | work breakdown |
@@ -179,14 +180,13 @@ OSM's usage policy says the editing API is "not for read-only purposes or
 projects". The project asked the OSMF Operations Working Group for guidance, and
 **the request was declined** (2026-12-14).
 
-The owner directed the resolver back on the same day, accepting the risk, and
-constrained it to random gaps between 1 and 4 minutes (60–240 s), enforced
-globally by the database slot. The worker runs `WORKER_MODE=all`; the planet
-PBF and its claim were deleted. This is an owner decision against the
-Foundation's refusal, not a finding of compliance; what the position was while
-the question was open is in
-[`docs/policy-compliance.md`](docs/policy-compliance.md) and
-[`docs/operations.md`](docs/operations.md).
+The resolver was later moved off the OSM API entirely to the public Overpass
+instance at `overpass.openstreetmap.fr` (2026-12-15). Every request carries the
+project `User-Agent`, `Referer` and contact address; one object per request; one
+request in flight; successful requests 1–4 minutes apart; retries 15 s doubling
+with ±10 s jitter. The instance choice, candidate comparison and terms are in
+[`docs/policy-compliance.md`](docs/policy-compliance.md) §9, and the operating
+rules in [`docs/operations.md`](docs/operations.md).
 
 ## Not in scope
 

@@ -27,7 +27,12 @@ from pathlib import Path
 from ..db import get_state
 from ..inventory import (database_report, growth_report, queue_report,
                          record_sample, updates_report)
-from ..usage import as_csv, daily as daily_usage, recent as recent_usage, summary as usage_summary
+from ..usage import (as_csv, daily as daily_usage, recent as recent_usage,
+                     summary as usage_summary)
+from ..overpass_usage import (as_csv as overpass_csv,
+                              daily as daily_overpass,
+                              recent as recent_overpass,
+                              summary as overpass_summary)
 from . import dashboard, pages
 from .compression import MIN_SIZE, choose_encoding, compress
 from .geojson import build as build_geojson
@@ -353,17 +358,30 @@ def create_app(database_url: str) -> FastAPI:
         with connect() as conn:
             get_state(conn)
 
-    def _usage():
+    def _usage_old():
         with connect() as conn:
             return usage_summary(conn), daily_usage(conn), recent_usage(conn, limit=500)
+
+    def _usage_overpass():
+        with connect() as conn:
+            return (overpass_summary(conn), daily_overpass(conn),
+                    recent_overpass(conn, limit=500))
 
     @app.get("/dashboard")
     async def dashboard_page():
         try:
-            summary, per_day, rows = await run_in_threadpool(_usage)
+            summary, per_day, rows = await run_in_threadpool(_usage_overpass)
         except psycopg.Error:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
-        return HTMLResponse(dashboard.render(summary, per_day, rows))
+        return HTMLResponse(dashboard.render_overpass(summary, per_day, rows))
+
+    @app.get("/usage-old")
+    async def usage_old_page():
+        try:
+            summary, per_day, rows = await run_in_threadpool(_usage_old)
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+        return HTMLResponse(dashboard.render_old(summary, per_day, rows))
 
     def _report(collector):
         def go():
@@ -470,7 +488,7 @@ def create_app(database_url: str) -> FastAPI:
     @app.get("/api/usage")
     async def usage_json():
         try:
-            summary, per_day, _ = await run_in_threadpool(_usage)
+            summary, per_day, _ = await run_in_threadpool(_usage_overpass)
         except psycopg.Error:
             return JSONResponse({"remark": "database unavailable"}, status_code=503)
         return JSONResponse({"summary": summary, "daily": per_day})
@@ -482,7 +500,27 @@ def create_app(database_url: str) -> FastAPI:
     @app.get("/api/usage.csv")
     async def usage_csv():
         try:
-            _, _, rows = await run_in_threadpool(_usage)
+            _, _, rows = await run_in_threadpool(_usage_overpass)
+        except psycopg.Error:
+            return PlainTextResponse("database unavailable", status_code=503)
+        return PlainTextResponse(
+            overpass_csv(rows),
+            headers={"Content-Disposition": 'attachment; filename="overpass-usage.csv"'},
+            media_type="text/csv",
+        )
+
+    @app.get("/api/usage-old.json")
+    async def usage_old_json():
+        try:
+            summary, per_day, _ = await run_in_threadpool(_usage_old)
+        except psycopg.Error:
+            return JSONResponse({"remark": "database unavailable"}, status_code=503)
+        return JSONResponse({"summary": summary, "daily": per_day})
+
+    @app.get("/api/usage-old.csv")
+    async def usage_old_csv():
+        try:
+            _, _, rows = await run_in_threadpool(_usage_old)
         except psycopg.Error:
             return PlainTextResponse("database unavailable", status_code=503)
         return PlainTextResponse(

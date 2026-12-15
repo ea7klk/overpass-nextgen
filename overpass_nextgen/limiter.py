@@ -1,165 +1,138 @@
-"""Minimum-interval request limiter with randomised spacing.
+"""Spacing between successful requests, and the single-flight gate.
 
-Exists because request spacing is a promise to OSM: no two request *starts*
-may be closer than the minimum, and the gap is drawn uniformly from
-[min, max] so the service does not see a fixed cadence. Two properties matter
-and both are tested:
+Two mechanisms, both held in the database because they are promises to a third
+party (the public Overpass instance) that must survive a second worker, a repair
+job, or a pod restart:
 
-1. no two starts closer than the minimum, including under contention;
-2. no credit banking -- idle time must not accumulate a burst.
-
-A token bucket satisfies (1) but fails (2): after a quiet period it releases
-everything it accumulated at once, which is the worst behaviour for a shared
-service. This limiter instead reserves the next slot *inside the lock before
-sleeping, so idle time simply expires and cannot be spent later.
+* ``DatabaseLimiter`` — the next *successful* Overpass request may start only
+  after a random gap of 60–240 seconds (the owner's "same gap between successful
+  requests"). A failed request does not advance the slot, so its retry can come
+  at the exponential schedule (as early as 5 s) instead of waiting a full gap.
+* ``SingleFlight`` — an advisory lock guarantees that no two requests are ever
+  in flight at once, even if two processes find work at the same moment.
 """
 
 from __future__ import annotations
 
 import random
-import threading
-import time
 from typing import Callable
 
 
-class SpacedLimiter:
-    """Allow at most one acquire() per random gap in [interval, max_interval].
-
-    With ``max_interval`` omitted the gap is the fixed ``interval`` (kept for
-    in-process callers and tests). ``rng`` is injectable so the draw can be
-    made deterministic in tests.
-    """
-
-    def __init__(
-        self,
-        interval: float,
-        clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
-        *,
-        max_interval: float | None = None,
-        rng: random.Random | None = None,
-    ) -> None:
-        if interval <= 0:
-            raise ValueError("interval must be positive")
-        if max_interval is not None and max_interval < interval:
-            raise ValueError("max_interval must be >= interval")
-        self.interval = float(interval)
-        self.max_interval = float(max_interval) if max_interval is not None else None
-        self._clock = clock
-        self._sleep = sleep
-        self._lock = threading.Lock()
-        self._rng = rng if rng is not None else random.Random()
-        self._next_at = 0.0
-
-    def _draw(self) -> float:
-        if self.max_interval is None or self.max_interval <= self.interval:
-            return self.interval
-        return self._rng.uniform(self.interval, self.max_interval)
-
-    def acquire(self) -> float:
-        """Block until a slot is available. Returns the seconds waited."""
-        with self._lock:
-            now = self._clock()
-            wait = max(0.0, self._next_at - now)
-            # Reserve before releasing the lock. Sleeping outside the lock
-            # without reserving lets every waiter wake at the same instant.
-            self._next_at = max(now, self._next_at) + self._draw()
-        if wait > 0:
-            self._sleep(wait)
-        return wait
-
-
-# Slots are spaced slightly wider than the floor. A process wakes from sleep,
-# then records its start a few milliseconds later, and that jitter is not the
-# same for every caller: measured across two processes, slots intended 2.000 s
-# apart were observed 1.997 s apart. Padding the sleep itself does nothing --
-# it shifts every caller equally -- so the margin belongs in the spacing.
-SLOT_MARGIN = 0.05
-
-
 class DatabaseLimiter:
-    """The minimum interval between request starts, enforced across processes.
+    """Random gap after each successful request, shared across processes.
 
-    ``SpacedLimiter`` only orders callers inside one process. A policy floor is
-    a promise to a third party, so it has to survive a second worker, a repair
-    job, or anything else that happens to be running. The slot therefore lives
-    in the database every caller already shares, and reserving it is a single
-    atomic UPDATE.
+    The ``api_slot`` row stores the earliest time the next request may start.
+    ``ready()`` answers whether that time has arrived; ``note_success()`` sets
+    the slot to at least ``now + random(min, max)``. It is monotonic: a success
+    never moves the slot earlier, so the gap from the previous success is never
+    shortened.
 
-    Takes a connection *factory*, not a connection: the reservation commits, and
-    committing on a caller's connection would commit whatever else that
-    connection had in flight.
-
-    Semantics match SpacedLimiter: no credit banking. A slot scheduled in the
-    past collapses to now, so idle time expires instead of being spent as a
-    burst.
+    Takes a connection *factory*, not a connection: the bookkeeping must not
+    commit a caller's in-flight transaction. The dedicated connection is kept
+    in autocommit mode.
     """
 
     def __init__(
         self,
         connect: Callable[[], object],
-        interval: float,
-        sleep: Callable[[float], None] = time.sleep,
-        *,
+        min_interval: float,
         max_interval: float | None = None,
+        *,
         rng: random.Random | None = None,
     ) -> None:
-        if interval <= 0:
-            raise ValueError("interval must be positive")
-        if max_interval is not None and max_interval < interval:
-            raise ValueError("max_interval must be >= interval")
-        self.interval = float(interval)
-        self.max_interval = float(max_interval) if max_interval is not None else None
+        if min_interval <= 0:
+            raise ValueError("min_interval must be positive")
+        if max_interval is None:
+            max_interval = min_interval
+        if max_interval < min_interval:
+            raise ValueError("max_interval must be >= min_interval")
+        self.min_interval = float(min_interval)
+        self.max_interval = float(max_interval)
         self._connect = connect
-        self._sleep = sleep
         self._rng = rng if rng is not None else random.Random()
         self._conn = None
 
-    def _draw_step(self) -> float:
-        """A random gap in [min, max], with the scheduling margin included.
-
-        The margin is inside the upper bound, so an observed gap never exceeds
-        the configured maximum by more than it has to.
-        """
-        if self.max_interval is None or self.max_interval <= self.interval:
-            return self.interval + SLOT_MARGIN
-        hi = max(self.interval, self.max_interval - SLOT_MARGIN)
-        return self._rng.uniform(self.interval, hi) + SLOT_MARGIN
+    def _draw(self) -> float:
+        if self.max_interval <= self.min_interval:
+            return self.min_interval
+        return self._rng.uniform(self.min_interval, self.max_interval)
 
     def _connection(self):
         if self._conn is None or getattr(self._conn, "closed", True):
             self._conn = self._connect()
-            self._conn.autocommit = False
+            self._conn.autocommit = True
         return self._conn
 
-    def acquire(self) -> float:
-        """Reserve the next slot and sleep until it. Returns the seconds waited."""
+    def ready(self) -> bool:
+        """May a request start now? True when the slot has arrived."""
         conn = self._connection()
-        step = self._draw_step()
         with conn.cursor() as cur:
-            # greatest(now(), next_at) is what expires idle time rather than
-            # banking it. The caller's slot is the value before the advance, so
-            # the wait is computed from the same statement that claims it.
+            cur.execute("SELECT next_at <= now() FROM api_slot WHERE id = 1")
+            row = cur.fetchone()
+        return bool(row[0]) if row is not None else True
+
+    def note_success(self) -> float:
+        """Reserve at least a random gap from now after a successful request."""
+        gap = self._draw()
+        conn = self._connection()
+        with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO api_slot (id, next_at) VALUES (1, now())"
                 " ON CONFLICT (id) DO NOTHING"
             )
             cur.execute(
                 """UPDATE api_slot
-                      SET next_at = greatest(now(), next_at)
-                                    + make_interval(secs => %s)
-                    WHERE id = 1
-                RETURNING extract(epoch FROM next_at
-                                  - make_interval(secs => %s) - now())""",
-                (step, step),
+                      SET next_at = GREATEST(next_at, now() + make_interval(secs => %s))
+                    WHERE id = 1""",
+                (gap,),
             )
-            wait = float(cur.fetchone()[0])
-        conn.commit()
-        if wait > 0:
-            self._sleep(wait)
-        return max(0.0, wait)
+        return gap
 
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+
+# An arbitrary but stable 64-bit key for pg_try_advisory_lock. Advisory locks
+# are scoped to the database; nothing else in this schema uses one.
+_REQUEST_LOCK_KEY = 728451902
+
+
+class SingleFlight:
+    """At most one outbound Overpass request at a time, across all processes."""
+
+    def __init__(self, connect: Callable[[], object]) -> None:
+        self._connect = connect
+        self._conn = None
+        self._held = False
+
+    def _connection(self):
+        if self._conn is None or getattr(self._conn, "closed", True):
+            self._conn = self._connect()
+            self._conn.autocommit = True
+        return self._conn
+
+    def try_acquire(self) -> bool:
+        if self._held:
+            return False
+        conn = self._connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (_REQUEST_LOCK_KEY,))
+            got = bool(cur.fetchone()[0])
+        self._held = got
+        return got
+
+    def release(self) -> None:
+        if not self._held:
+            return
+        conn = self._connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_unlock(%s)", (_REQUEST_LOCK_KEY,))
+        self._held = False
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+        self._held = False

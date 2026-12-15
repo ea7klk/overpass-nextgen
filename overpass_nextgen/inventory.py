@@ -30,6 +30,8 @@ TABLES = (
     "enrichment_queue",
     "held_root",
     "request_log",
+    "overpass_request_log",
+    "maintenance_log",
     "update_log",
     "database_sample",
 )
@@ -163,6 +165,12 @@ def database_report(conn: psycopg.Connection) -> dict:
         cur.execute("SELECT sequence, timestamp FROM replication_state WHERE id")
         row = cur.fetchone()
 
+        cur.execute(
+            """SELECT ran_at, duration_ms, size_before, size_after, ok, error
+                 FROM maintenance_log ORDER BY ran_at DESC LIMIT 1"""
+        )
+        compaction = cur.fetchone()
+
     def pretty(n: int) -> str:
         value = float(n)
         for unit in ("bytes", "kB", "MB", "GB", "TB"):
@@ -186,6 +194,14 @@ def database_report(conn: psycopg.Connection) -> dict:
         ],
         "sequence": int(row[0]) if row else None,
         "timestamp": row[1].isoformat() if row and row[1] else None,
+        "maintenance": ({
+            "ran_at": compaction[0].isoformat() if compaction[0] else None,
+            "duration_ms": int(compaction[1]),
+            "size_before": int(compaction[2]) if compaction[2] is not None else None,
+            "size_after": int(compaction[3]) if compaction[3] is not None else None,
+            "ok": bool(compaction[4]),
+            "error": compaction[5],
+        } if compaction else None),
     }
 
 

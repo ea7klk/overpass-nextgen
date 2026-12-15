@@ -1,12 +1,12 @@
 # Email to the OSMF Operations Working Group
 
 Status: **sent; the reply was a refusal (2026-12-14).** The OSM Foundation denied
-the read-only API use. The resolver was stopped, then the project owner
-directed it back on the same day with randomized 1–4 minute request spacing
-(`WORKER_MODE=all`). This is an owner decision against the refusal, not
-compliance. See `docs/policy-compliance.md` §3 and GitHub issue #9. The text
-below is kept as sent (its "10 seconds" is the spacing proposed at the time;
-the current rule is random 60–240 s).
+the read-only API use. The resolver was stopped that morning; a planet-PBF
+fallback was built and removed the same day, and on 2026-12-15 the dependency
+source moved to the public Overpass instance `overpass.openstreetmap.fr` (see
+`policy-compliance.md` §9). The OSM API is no longer contacted. The text below
+is kept as sent; its "10 seconds" and OSM API endpoints describe the proposal
+at the time, not the current implementation.
 
 ---
 

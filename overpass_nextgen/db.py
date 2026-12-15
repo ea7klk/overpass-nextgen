@@ -20,6 +20,8 @@ _TABLES = (
     "enrichment_queue",
     "held_root",
     "request_log",
+    "overpass_request_log",
+    "maintenance_log",
     "api_slot",
     "update_log",
     "database_sample",

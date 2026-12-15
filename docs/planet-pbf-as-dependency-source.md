@@ -1,12 +1,11 @@
 # Planet PBF as the dependency source
 
-- Status: **built and removed, 2026-12-14** — built in the morning while the
-  API was refused, then decommissioned the same day when the owner directed the
-  API resolver back on with randomized 1–4 minute spacing. The planet file, its
-  PVC/PV and the `overpass-next-planet` CronJob were deleted; `planet.py` and
-  `planetter.py` remain as unscheduled code. The assessment below is kept as
-  written; what was built is at the end
-  ([What was built](#what-was-built-2026-12-14))
+- Status: **built and removed 2026-12-14**; the dependency source moved to the
+  public Overpass instance `overpass.openstreetmap.fr` on 2026-12-15
+  (`policy-compliance.md` §9). The planet file, its PVC/PV and the
+  `overpass-next-planet` CronJob were deleted; `planet.py` and `planetter.py`
+  remain as unscheduled code. The assessment below is kept as written; what was
+  built is at the end ([What was built](#what-was-built-2026-12-14))
 - Prompted by: the OSM Foundation's refusal of read-only API use
   ([`policy-compliance.md`](policy-compliance.md) §3)
 

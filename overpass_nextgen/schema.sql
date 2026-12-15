@@ -88,19 +88,52 @@ CREATE TABLE IF NOT EXISTS held_root (
   last_error text
 );
 
--- The ten-second floor, enforced across processes.
+-- The 1-4 minute gap between successful Overpass requests, enforced across
+-- processes.
 --
--- A per-process limiter cannot hold a global policy: two workers each keep
--- their own clock, interleave, and halve the gap -- which is exactly what
--- happened, leaving 0.3 s holes in the request log while each process believed
--- it was compliant. This single row is the shared clock: a caller reserves its
--- slot atomically and sleeps until it arrives.
+-- A per-process limiter cannot hold a global promise: two workers each keep
+-- their own clock, interleave, and halve the gap. This single row is the shared
+-- slot: note_success() moves it to now + a random 60-240 s gap, and the worker
+-- asks ready() before sending. A failed request does not advance the slot, so
+-- its retry can follow the shorter exponential schedule.
 CREATE TABLE IF NOT EXISTS api_slot (
   id      smallint PRIMARY KEY,
   next_at timestamptz NOT NULL
 );
 INSERT INTO api_slot (id, next_at) VALUES (1, now())
 ON CONFLICT (id) DO NOTHING;
+
+-- Every outbound request to the public Overpass instance. Separate from
+-- request_log, which is kept as the immutable history of the retired OSM API
+-- and displayed on the Usage (old) page.
+CREATE TABLE IF NOT EXISTS overpass_request_log (
+  id           bigserial PRIMARY KEY,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  endpoint     text NOT NULL,
+  target       text,
+  attempt      int  NOT NULL DEFAULT 1,
+  status       int  NOT NULL,
+  bytes        int  NOT NULL,
+  duration_ms  int  NOT NULL,
+  outcome      text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS overpass_request_log_time
+  ON overpass_request_log (requested_at DESC);
+CREATE INDEX IF NOT EXISTS overpass_request_log_outcome
+  ON overpass_request_log (outcome, requested_at DESC);
+
+-- One row per nightly VACUUM (FULL, ANALYZE) run, shown on the Database page.
+CREATE TABLE IF NOT EXISTS maintenance_log (
+  id           bigserial PRIMARY KEY,
+  ran_at       timestamptz NOT NULL DEFAULT now(),
+  duration_ms  int NOT NULL,
+  size_before  bigint,
+  size_after   bigint,
+  ok           boolean NOT NULL,
+  error        text
+);
+CREATE INDEX IF NOT EXISTS maintenance_log_time
+  ON maintenance_log (ran_at DESC);
 
 -- One row per applied minutely diff: what it changed, and what it cost.
 --

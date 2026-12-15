@@ -141,6 +141,13 @@ Latency, 5 sequential calls to `/way/{id}/full`: `0.112 0.108 0.110 0.126 0.119 
 
 ## 6. External Overpass is not usable
 
+> **Superseded 2026-12-15.** Public Overpass is now the dependency source. The
+> probe below was `overpass-api.de` on 2026-12-04 (it still returned HTTP 502
+> on 2026-12-15). On 2026-12-15 the EU candidates were probed again;
+> `overpass.openstreetmap.fr` answered node, way and relation queries in about
+> 0.13 s with data ~1 minute behind, and was chosen. See
+> `policy-compliance.md` §9 for the comparison and terms.
+
 ```
 https://overpass-api.de/api/interpreter  -> HTTP 502
   "This Overpass API server is currently at capacity.

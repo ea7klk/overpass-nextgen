@@ -1,12 +1,12 @@
 # 03 — Enrichment resolver (OSM API)
 
-- Status: **done and deployed** — the API resolver is back on since
-  2026-12-14 at the owner's direction, against the OSM Foundation's refusal,
-  with randomized 1–4 minute request spacing (60–240 s). A planet-PBF resolver
-  was built and briefly deployed the same day and then removed. See
-  [`docs/policy-compliance.md`](../policy-compliance.md) §3 and
-  [`docs/operations.md`](../operations.md). The brief below is kept as written
-  (10-second references are historical).
+- Status: **superseded 2026-12-15** — the OSM API resolver is retired. The
+  dependency source is now the public Overpass instance
+  `overpass.openstreetmap.fr`, one queued object per request, one dependency
+  level, retries 15 s doubling ±10 s, successful-request gap 60–240 s, one
+  request in flight. See [`docs/policy-compliance.md`](../policy-compliance.md)
+  §9 and [`docs/operations.md`](../operations.md). A planet-PBF fallback was
+  built and removed on 2026-12-14. The brief below is kept as written.
 - Blocked by: 01
 - Blocks: 04
 - Risk: **high** — the only network dependency, and the policy does not sanction

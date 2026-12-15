@@ -148,13 +148,17 @@ Nothing to do. The worker fetches each minute diff, writes in one transaction,
 and advances the cursor.
 
 The worker runs `WORKER_MODE=all`: it applies minutely diffs and drains
-`enrichment_queue` through the OSM API. The Foundation declined read-only API
-use on 2026-12-14; the project owner directed the resolver back on against that
-refusal with request spacing drawn randomly from 1 to 4 minutes (60–240 s),
-enforced globally by the `api_slot` row in the database. Every request goes to
-`api.openstreetmap.org` with the identifying `User-Agent` and `Referer` and is
-recorded in `request_log`. This is an owner decision, not a finding of
-compliance — see `policy-compliance.md` §3.
+`enrichment_queue` through the public Overpass instance
+`https://overpass.openstreetmap.fr/api/interpreter`. Every request carries the
+identifying `User-Agent`, a `Referer`, and the `contact` query parameter the
+instance asks for; every attempt — success, retry, 429, timeout — is recorded in
+`overpass_request_log` and shown on `/dashboard`. The OSM API is no longer
+contacted; its history stays in `request_log` for `/usage-old`.
+
+Every lookup is for **one queued key** and asks only for that object plus its
+direct members (way→nodes; relation→direct members, not the nodes of member
+ways). Missing members are queued for their own requests. Each target is
+applied in its own transaction.
 
 ### Health
 
@@ -166,32 +170,89 @@ SELECT count(*) FROM enrichment_queue   queued roots
 SELECT count(*) FROM held_root          held roots
 ```
 
-`enrichment_queue` drains one queued key at a time, at a random 60–240 second
-gap between API requests. With a normal demand of a few keys a day the queue is
-empty most of the time; a backlog drains at roughly 15–60 requests an hour by
-design. A queue that never shrinks while the worker is alive means resolution
-is failing — look at the worker log, `enrichment_queue.last_error` and
-`/queue`.
+`enrichment_queue` drains one queued key at a time. Successful requests are
+separated by a random 60–240 second gap; a failed request is retried after
+15 s doubling with ±10 s jitter (the first retry can be as early as 5 s). With
+one-level queries a relation's member ways each take their own request, so a
+large relation can keep the queue busy for hours; that is by design. Retries
+put `next_try_at` in the future and are visible on `/queue`.
 
-### Enrichment spacing
+### Enrichment: Overpass instance, spacing and retries
 
-Requests to the OSM API are spaced by a random draw from [60, 240] seconds,
-recorded globally in the `api_slot` table so a second worker or a manual script
-cannot undercut the one-minute minimum. The window was chosen by the owner on
-2026-12-14 to replace the earlier fixed 10-second floor; `config.py` rejects a
-minimum below 60 s or a maximum above 240 s. The limiter is tested for the
-bounds, for variation between draws, and for no credit banking after idle.
+**Instance.** The default is `https://overpass.openstreetmap.fr/api/interpreter`
+(OpenStreetMap France, EU, global data, ~1 minute replication lag). It was
+selected on 2026-12-15 after probing the EU candidates; the comparison and each
+instance's terms are in `policy-compliance.md` §9. It is a free, best-effort
+public service: no guarantee of service, and it rate-limits bursts — send one
+request at a time, no faster than the rules below.
 
-There is no local planet PBF any more: the planet resolver built on
-2026-12-14 was decommissioned the same day, its file, PVC and PV deleted, and
-the `overpass-next-planet` CronJob removed from the manifests. `planet.py` and
-`planetter.py` remain in the repository as the documented fallback, but nothing
-schedules them and there is no planet to point them at.
+**Terms of use exercised.** Every request is a POST to `/api/interpreter` with
+`data=<Overpass QL>`, `User-Agent` naming this application and a contact
+address (`overpass_user_agent`), `Referer` set to the project URL
+(`overpass_referer`), and `contact=ea7klk@ea7klk.es` on the URL as the French
+instance asks for mechanical clients. Nothing here should be removed or
+impersonated. The current instance's older policy asks for under 1,000
+queries/day per project; our demand is a few dozen a day.
+
+**Spacing between successful requests.** After any valid Overpass answer,
+`DatabaseLimiter.note_success()` moves `api_slot.next_at` to at least
+`now + random(60, 240)` seconds (previously the same 1–4 minute window). Before
+sending, the worker asks `ready()`; if the slot is in the future it waits for
+the next loop pass. A failed request does not advance the slot, which is what
+allows the first retry to happen at 5 s.
+
+**Retries.** `overpass_nextgen/backoff.py` computes the delay after the n-th
+consecutive failure as `min(15 * 2^(n-1), 900)` seconds ± 10 s random jitter.
+That is 15 (5–25), 30 (20–40), 60 (50–70), 120 … capped at 900 s. A longer
+`Retry-After` from a 429 wins. `attempts` counts consecutive transport
+failures; a valid answer resets it to zero. A target that arrived but still
+lacks members is *not* a transport retry: it is requeued with `attempts = 0`
+and waits a normal gap so its newly queued children can be fetched first.
+
+**One at a time.** `SingleFlight` takes a PostgreSQL advisory lock
+(`pg_try_advisory_lock`) for the duration of each HTTP request. Two workers, or
+a manual run, cannot have two requests in flight simultaneously. The lock is
+released automatically if the connection dies.
+
+**Queue attribution.** Dependencies discovered while resolving a parent are
+enqueued with the parent's `first_seen` sequence, so when they are eventually
+dequeued the fetch credit lands on the update that started the chain. Each
+target's apply is one transaction (`apply_diff(..., target=key)`); one target
+failing does not roll back another.
+
+**Local planet fallback.** There is no planet PBF any more: the resolver built
+on 2026-12-14 was deleted the same day, file, PVC, PV and `overpass-next-planet`
+CronJob included. `planet.py` and `planetter.py` remain in the repository as
+unscheduled fallback code.
 
 To inspect or change the next slot:
 
 ```sh
-psql "$DATABASE_URL" -tAc "SELECT next_at FROM api_slot WHERE id = 1"
+psql "$DATABASE_URL" -tAc "SELECT now(), next_at FROM api_slot WHERE id = 1"
+```
+
+### Nightly database compaction
+
+A CronJob `overpass-next-compact` runs at **03:17 UTC** (`17 3 * * *`) in the
+worker image:
+
+```sh
+python -m overpass_nextgen.compact --config /etc/nextgen/nextgen.json
+```
+
+It executes `VACUUM (FULL, ANALYZE)` on the database via an autocommit
+connection. `VACUUM FULL` rewrites each table to a fresh file, returning dead
+space left by deletes and updates; it takes an exclusive lock per table, which
+is why it runs in the quiet hours and never in the worker loop. The outcome
+(ran_at, duration, size before/after, ok, error) goes to `maintenance_log` and
+a `database_sample` with source `compact` so the growth graph shows the drop;
+the latest result is shown on `/database`.
+
+Run it by hand when needed:
+
+```sh
+kubectl -n radio-overpass-next create job compact-manual --from=cronjob/overpass-next-compact
+kubectl -n radio-overpass-next logs -f job/compact-manual
 ```
 
 ### The update log
@@ -210,8 +271,9 @@ dependencies the diff's entities needed:
 - **identified** — distinct references of those entities, excluding references
   that are themselves entities in the same update;
 - **already held** — how many of those the database had at that moment;
-- **fetched** — how many were retrieved from the OSM API (or, during the
-  brief 2026-12-14 planet-PBF fallback, from the planet).
+- **fetched** — how many were retrieved from the public Overpass instance.
+  Dependency fetches launched by another lookup inherit the original update's
+  `first_seen`, so the cost stays on the update that first needed the object.
 
 `fetched` is the only column written twice. The apply seeds it with whatever it
 resolved inline, and the worker increments it as the queue drains, credited to
@@ -272,15 +334,16 @@ without the script.
 
 ### Pages
 
-Four read-only HTML pages, each with a JSON twin. Scripting is optional
+Five read-only HTML pages, each with a JSON twin. Scripting is optional
 everywhere except the growth graph's zoom:
 
 | Page | Answers |
 |---|---|
-| `/dashboard` | how much OSM API traffic this has made, and whether the 60-second minimum gap holds |
+| `/dashboard` | how much traffic the Overpass resolver has made, retries, outcomes, and whether the 60-second minimum gap between successful requests holds |
+| `/usage-old` | the historical OSM API requests (`request_log`), kept as the record of the 2026-12-04 → 2026-12-14 period |
 | `/updates` | what the minutely feed delivered, how much of it touched the dataset, and what each of those updates cost |
 | `/queue` | what is waiting to be looked up, what is backing off, what is held |
-| `/database` | how large the dataset is, split into entities and their dependencies, with a growth graph from first population |
+| `/database` | how large the dataset is, split into entities and dependencies, growth graph, and the last nightly compaction |
 
 The query surface is documented, with its measured agreement against a real
 Overpass instance, in `docs/shim-compliance.md`.
@@ -349,16 +412,21 @@ psql "$DATABASE_URL" -tAc "SELECT count(*), min(since) FROM held_root"
 ### Worker not advancing
 
 1. `SELECT * FROM held_root ORDER BY since LIMIT 5;`
-2. A root held forever means a reference that never resolves. Check the id is
-   real:
+2. A root held forever means a reference that never resolves. Check the id with
+   a single manual Overpass query (space it out — the same courtesy rules
+   apply):
 
    ```sh
-   curl -s -o /dev/null -w '%{http_code}\n' \
-     -H 'User-Agent: overpass-nextgen/1.0 (ops check)' \
-     https://api.openstreetmap.org/api/0.6/node/<id>
+   curl -sS -X POST \
+     -H 'User-Agent: overpass-nextgen/1.5 (ops check; ea7klk@ea7klk.es)' \
+     -H 'Referer: https://github.com/ea7klk/overpass-nextgen' \
+     --data-urlencode 'data=[out:xml];node(id:<id>);out meta;' \
+     'https://overpass.openstreetmap.fr/api/interpreter?contact=ea7klk%40ea7klk.es'
    ```
 
-   `404` means it is genuinely gone and the reference should be dropped.
+   An empty `<osm/>` means it is genuinely gone (or the instance lags); a
+   missing member node normally appears as a queued `node:<id>` in
+   `enrichment_queue`. Do not batch these checks.
 3. **Do not edit `replication_state.sequence` by hand.** It is the only record of
    what has been applied, and moving it forward silently skips data.
 
@@ -381,23 +449,31 @@ psql "$DATABASE_URL" -tAc "SELECT count(*), min(since) FROM held_root"
    in `replication_state` says what has been applied, so recovery means
    re-bootstrapping from a planet PBF.
 
-### Enrichment (OSM API) failing
+### Enrichment (Overpass) failing
 
-The worker log and `request_log` show what the API answered.
+The worker log and `/dashboard` (`overpass_request_log`) show what the
+instance answered.
 
 1. `kubectl -n radio-overpass-next logs deploy/overpass-next-worker --tail=100`.
-2. **`HTTP 429` or 5xx** — the client backs off, honouring `Retry-After`; check
-   `/dashboard` volume first. OSM publishes no numeric limit, so a 429 means
-   the service is under load — do not add connections.
-3. **Queue rows with growing `attempts`** — read `enrichment_queue.last_error`:
-   a 404 means the object is genuinely gone and is backed off; a network error
-   is retried.
-4. **`WORKER_MODE`** must be `all` for enrichment; `ingest` applies diffs only.
-5. **No requests at all with a non-empty queue** — check the `api_slot` next
-   time and that `request_interval_min_seconds` / `_max_seconds` are configured.
+2. **`http_429`** — the instance is rate-limiting. The client honours
+   `Retry-After` and backs off exponentially; do not raise the request rate or
+   run a second worker. Check `overpass_request_log` for a burst.
+3. **`http_5xx` / `timeout` / `network`** — retried on the 15 s doubling
+   schedule; read `enrichment_queue.next_try_at` and `last_error`.
+4. **`empty`** — Overpass returned a valid empty `<osm/>` for a queued object.
+   It may be deleted upstream or the instance is lagging; it is retried with
+   the same exponential schedule.
+5. **`stale version`** — the instance has not caught up with the queued or
+   stored version yet; it is retried later, never written backwards.
+6. **Queue grows after a relation** — one-level resolution queues each member
+   way (and nested relation) separately. That is expected; watch `/queue`.
+7. **No requests with a non-empty queue** — `WORKER_MODE` must be `all`;
+   `api_slot.next_at` must have arrived; the `SingleFlight` advisory lock must
+   not be held by another process.
 
-Do **not** point the resolver at a public Overpass instance. Measured: 502 at
-capacity, repeatedly, and its own operators direct automated users elsewhere.
+If the chosen instance is unavailable for a long time, switch the
+`overpass_base_url` in the ConfigMap to another instance after reading its
+terms (see `policy-compliance.md` §9). Do not use the OSM editing API.
 
 ### Disk pressure
 
@@ -432,11 +508,12 @@ Manual only, never scheduled.
 | edit `replication_state.sequence` by hand | skips diffs that are never re-served |
 | write a retained object with unresolved refs | geometry that is wrong and undetectable |
 | drop the `way_geom_complete` CHECK to make a write pass | removes the only structural guarantee |
-| point the resolver at public Overpass | unreliable, and its operators ask automation not to |
-| set the API request interval below one minute or above four, or make it fixed instead of random | the owner's constraint (2026-12-14) is a random gap in [60, 240] s; the limiter and config validation enforce it |
-| record that OSMF approved the API use | the Foundation declined on 2026-12-14; continued use is an owner decision, not compliance |
-| strip the `User-Agent` or `Referer` from resolver requests | both are explicit policy requirements |
-| bypass `DatabaseLimiter` in a new caller (e.g. a script using `ApiClient` with its own limiter) | the floor is only global because the slot is shared; a private limiter halves it, which is how 0.3 s gaps got into the log |
+| send a second Overpass request concurrently | `SingleFlight` advisory lock is the promise of one at a time; bypassing it risks bans and is how 0.3 s gaps once appeared |
+| make successful requests closer than 60 s or further than 240 s, or fixed instead of random | the owner's constraint (2026-12-15) is a random 1–4 minute gap; `api_slot` + validation enforce it |
+| batch several queued keys or cascade more than one dependency level into one query | owner's rule to avoid Overpass overload; `build_query` is one id, direct members only |
+| strip `User-Agent`, `Referer` or `contact` from Overpass requests | required by instance terms of use; see `policy-compliance.md` §9 |
+| run the compaction job in the worker loop | `VACUUM FULL` takes exclusive table locks; it runs as the 03:17 UTC CronJob |
+| use the OSM editing API again | the OSMF declined read-only API use on 2026-12-14; the resolver now uses Overpass |
 | re-enable the old rebuild CronJob | it rebuilds uncompressed and rewrites over the new database |
 | delete an extract while a bootstrap is still running | the Job reads it from the claim mid-run |
 | treat a PVC's requested size as a limit | `local-path` enforces nothing; watch `df` on `/dev/md2` |

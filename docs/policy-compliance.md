@@ -13,8 +13,8 @@ design. That finding is §3.
 | service | what we use it for | governing policy |
 | --- | --- | --- |
 | `planet.openstreetmap.org` | bootstrap PBF, minutely diffs | OSMF Terms of Use; "download service" is the sanctioned bulk path |
-| `api.openstreetmap.org/api/0.6` | enrichment lookups — **in use at owner direction** | **API Usage Policy** |
-| any Overpass instance | nothing (excluded) | Overpass has its own limitations |
+| `api.openstreetmap.org/api/0.6` | enrichment lookups until 2026-12-14 — **no longer used** | **API Usage Policy** |
+| `overpass.openstreetmap.fr/api/interpreter` | enrichment lookups since 2026-12-15 | Overpass instance policy (§9) |
 
 The API Usage Policy is explicit that it covers the **editing API**:
 
@@ -96,17 +96,22 @@ compliant. The request is still identified by the configured `User-Agent` and
 `/dashboard`. Randomising the interval hides a mechanical cadence; it does not
 change what the policy says.
 
-What that means in the running system:
+What that meant while the API was used (2026-12-04 → 2026-12-14):
 
-- the worker runs `WORKER_MODE=all`: minutely diffs are applied and the
-  enrichment queue is drained through the API at random 60–240 second gaps;
-- a radio-tagged object whose references the diffs do not carry is resolved
-  from the API; the writer still holds the root rather than writing it
-  incomplete if resolution fails, and missing references are backed off;
+- the worker ran `WORKER_MODE=all`: minutely diffs were applied and the
+  enrichment queue was drained through the API at random 60–240 second gaps;
+- a radio-tagged object whose references the diffs did not carry was resolved
+  from the API; the writer still held the root rather than writing it
+  incomplete if resolution failed, and missing references were backed off;
 - a full planet PBF resolver (the bulk path) was built and briefly deployed on
   2026-12-14, then decommissioned the same day: the planet file, its PVC and PV
-  and the `overpass-next-planet` CronJob were deleted;
-- the options that remain if the API is refused again are in §4.
+  and the `overpass-next-planet` CronJob were deleted.
+
+**2026-12-15: the resolver moved to a public Overpass instance.** The owner
+directed the dependency source back to Overpass, the officially read-only API of
+the OSM ecosystem (§5), after the OSM API refusal. The OSM API is no longer
+contacted; its history remains in `request_log` and on the Usage (old) page.
+The chosen instance, its terms, and the request rules are in §9.
 
 ### The position while the answer was pending (2026-12-04) — superseded
 
@@ -322,8 +327,10 @@ Stated plainly so it is not mistaken for settled:
 - **The policy can change**, including with immediate effect, and access can be
   withdrawn from commercial users especially. This project is not commercial,
   but the withdrawal clause is unconditional in principle.
-- **Overpass's own policy** is referenced but not read here; if a local Overpass
-  ever becomes the resolver, read its policy first.
+- **Overpass instance policies are independent** and may change without
+  notice. The chosen instance was reviewed on 2026-12-15 (§9); reassess before
+  changing `overpass_base_url` or increasing volume. Public instances offer no
+  guarantee of service.
 
 ---
 
@@ -339,3 +346,63 @@ Retrieved 2026-12-04.
 
 Related, not consulted in depth: Tile Usage Policy, Nominatim Usage Policy —
 neither governs this project unless it starts serving tiles or geocoding.
+
+
+---
+
+## 9. Overpass API use — instance choice and terms (2026-12-15)
+
+The owner directed the resolver to move from the OSM API to a public Overpass
+server. Overpass is the read-only API in the OSM ecosystem (§5), and each
+instance is governed by its own terms. EU candidates were probed on 2026-12-15
+from this host:
+
+| instance | location / coverage | observation | terms | decision |
+| --- | --- | --- | --- | --- |
+| `overpass.openstreetmap.fr` | France (EU), worldwide | HTTP 200 in ~0.13 s for node, way and relation queries; `osm_base` about 1 minute behind; 48 slots; a rapid burst of probes returned nginx HTTP 429, then recovered after a cooldown | OSM France; old wiki page: usable by anyone, worldwide coverage, roughly 1,000 queries/day per project, and mechanical clients should add `contact=email`; maintainers state no guarantee of service (osm-fr issue #669) | **chosen** |
+| `overpass-api.de` | Germany (EU), worldwide (FOSSGIS) | HTTP 502 "at capacity" repeatedly on 2026-12-04 and 2026-12-15 | usage policy restricts it to OSM community / QA scripts / non-substantial use; data-only websites and apps are strongly discouraged | rejected |
+| `overpass.private.coffee` (formerly `overpass.kumi.systems`) | Austria (EU), worldwide | `/api/status` 500, interpreter returns HTTP 200 with `runtime error: ... Unix_Socket::7`; service unavailable during the 2026-12-15 probe | terms allow any project, free and unlimited, asking for meaningful User-Agent + contact, POST preferred, notify before >10 req/s or >10 concurrent | rejected (unavailable) |
+| `overpass.osm.ch` | Switzerland only | answers, but its data covers Switzerland only | ask the operator | rejected (coverage) |
+| `ovp.dresel.systems` | Europe endpoint (EU), continent extracts | status 200; limit 4 parallel requests per IP; data from Geofabrik continent extracts updated daily | free, no key; asks for identifying User-Agent or Referer; contact given | rejected (daily lag and continent split; our database tracks minutely and is worldwide) |
+
+Russian, Japanese and commercial instances were out of scope (outside the EU or
+require an API key/payment).
+
+### Terms exercised against `overpass.openstreetmap.fr`
+
+Every request is a **POST** to `/api/interpreter` with a form field `data`:
+
+- `User-Agent`: `overpass-nextgen/1.5 (+https://github.com/ea7klk/overpass-nextgen; ea7klk@ea7klk.es)`
+  — identifies the application, version and a contact address; configurable so
+  a fork does not identify as this project.
+- `Referer`: `https://github.com/ea7klk/overpass-nextgen` — a server-side
+  worker has no browsing context, so the project URL is the honest referer.
+- `contact=ea7klk@ea7klk.es` as a query parameter, as the French instance's
+  documented policy asks of mechanical clients.
+- ODbL attribution is carried in every shim response.
+
+The client sends **one queued object per request** and asks for **one dependency
+level**: a way plus its nodes; a relation plus its direct member nodes, ways and
+relations — never `>`, `>>`, or member ways' nodes. No batching of keys.
+
+Spacing and retries (owner's rules, 2026-12-15):
+
+- at most **one request in flight** across all processes: PostgreSQL advisory
+  lock (`SingleFlight`);
+- successful requests are separated by a random gap drawn from [60, 240]
+  seconds (`api_slot`); a failed request does not advance the success slot;
+- a failed request is retried after 15 s, doubling each time, randomising
+  within ±10 s (the first retry can be as early as 5 s), with the nominal delay
+  capped at 900 s; a longer server `Retry-After` is honoured;
+- 429, 5xx, timeouts, network errors, Overpass `<remark>`/timeout responses and
+  HTML error pages are retried; a valid empty response (`empty`) or a stale
+  version is retried with the same backoff and never written;
+- every attempt is recorded in `overpass_request_log` and shown on `/dashboard`
+  (`Usage`). The old `request_log` is untouched and shown on `/usage-old`
+  (`Usage (old)`).
+
+Expected volume: the historical OSM API demand was ~29 lookups/day. One-level
+queries can add one request per queued member object when a relation needs its
+member ways, so a single large relation can generate many requests over hours;
+each is a separate queued key and remains subject to the same one-at-a-time
+and spacing rules.

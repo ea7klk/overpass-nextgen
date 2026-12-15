@@ -116,3 +116,25 @@ def test_database_page_survives_an_empty_database(client, conn):
     r = client.get("/database")
     assert r.status_code == 200
     assert "0" in r.text
+
+
+def test_queue_page_explains_the_overpass_rules(client):
+    r = client.get("/queue")
+    assert "public Overpass instance" in r.text
+    assert "one object per request" in r.text
+    assert "60&ndash;240" in r.text
+    assert "15 s, doubling" in r.text
+    assert "Only one request is ever in flight" in r.text
+
+
+def test_updates_page_credits_the_overpass_instance(client):
+    r = client.get("/updates")
+    assert r.status_code == 200
+    assert "public Overpass instance" in r.text
+
+
+def test_database_page_mentions_nightly_compaction(client):
+    r = client.get("/database")
+    assert r.status_code == 200
+    assert "Nightly compaction" in r.text
+    assert "No compaction has run yet" in r.text

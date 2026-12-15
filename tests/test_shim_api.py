@@ -111,6 +111,46 @@ def test_get_method_works(client):
     r = client.get("/api/interpreter", params={"data": q})
     assert r.status_code == 200 and r.json()["elements"][0]["type"] == "count"
 
+
+TURBO_SPELLINGS = (
+    "/api/interpreter",          # Turbo server value https://host/api/
+    "/api/interpreter/",         # server value with a trailing slash
+    "/api/interpreter/interpreter",  # server value https://host/api/interpreter/
+    "/api/interpreterinterpreter",   # server value https://host/api/interpreter
+    "/apiinterpreter",            # server value https://host/api
+    "/interpreter",              # server value https://host/
+)
+
+@pytest.mark.parametrize("path", TURBO_SPELLINGS)
+def test_turbo_endpoint_spellings_all_serve_the_interpreter(client, path):
+    """Overpass Turbo appends `interpreter` to its Server field.
+
+    Pasting the complete interpreter URL into that field makes Turbo request
+    `/api/interpreterinterpreter` (or `/api/interpreter/interpreter`). Those
+    used to be 404; they now answer the same as the canonical endpoint.
+    """
+    q = f'[out:json];nwr({BBOX});out geom;'
+    post = client.post(path, data={"data": q})
+    assert post.status_code == 200, (path, post.text)
+    body = post.json()
+    assert {e["type"] for e in body["elements"]} == {"node", "way", "relation"}
+    get = client.get(path, params={"data": q})
+    assert get.status_code == 200
+    assert get.json() == body
+
+
+@pytest.mark.parametrize("path", TURBO_SPELLINGS)
+def test_turbo_endpoint_spellings_have_cors_headers(client, path):
+    q = f'[out:json];nwr({BBOX});out count;'
+    post = client.post(path, data={"data": q}, headers={"Origin": "https://overpass-turbo.eu"})
+    assert post.headers.get("access-control-allow-origin") == "*"
+    preflight = client.options(
+        path, headers={"Origin": "https://overpass-turbo.eu",
+                       "Access-Control-Request-Method": "POST",
+                       "Access-Control-Request-Headers": "content-type"})
+    assert preflight.status_code in (200, 204)
+    assert preflight.headers.get("access-control-allow-origin") == "*"
+
 def test_relation_selected_by_extent_not_centre(client, conn):
     """Overpass returns a relation when any member intersects the bbox.
 

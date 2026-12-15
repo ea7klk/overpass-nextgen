@@ -188,6 +188,33 @@ with ±10 s jitter. The instance choice, candidate comparison and terms are in
 [`docs/policy-compliance.md`](docs/policy-compliance.md) §9, and the operating
 rules in [`docs/operations.md`](docs/operations.md).
 
+## Using Overpass Turbo
+
+In Overpass Turbo, **Settings → Server** takes the base URL ending in `/api/`
+— Turbo appends `interpreter` itself:
+
+```
+https://overpass-next.ea7klk.es/api/
+```
+
+Pasting the complete interpreter URL (`https://overpass-next.ea7klk.es/api/interpreter`)
+also works: the shim answers the doubled spellings Turbo builds
+(`/api/interpreterinterpreter`, `/api/interpreter/interpreter`) as aliases of
+`/api/interpreter`, and CORS is open to `https://overpass-turbo.eu`.
+
+A query for everything retained in the current map view:
+
+```ql
+[out:json][timeout:25];
+nwr({{bbox}});
+out geom;
+```
+
+`nwr` selects nodes, ways and relations; `out geom` returns the geometry so
+Turbo draws it without a second lookup. The shim serves only retained
+(radio-tagged) entities and their shown geometry — dependency objects are
+hidden by design — and rejects a bbox larger than 50 million km².
+
 ## Not in scope
 
 - General-purpose OSM query serving. This answers 11 tag keys for two consumers.

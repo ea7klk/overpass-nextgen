@@ -338,11 +338,28 @@ def create_app(database_url: str) -> FastAPI:
     async def geojson_post(request: Request):
         return await geojson(request)
 
+    # Overpass Turbo takes the server as a base URL and appends "interpreter"
+    # itself (fetch(`${server}interpreter`)). A user who pastes the complete
+    # interpreter endpoint into Turbo's Server field therefore asks for
+    # /api/interpreterinterpreter (or /api/interpreter/interpreter with a
+    # trailing slash), which used to be a 404. Serve those common spellings as
+    # aliases of the interpreter; the canonical path stays /api/interpreter and
+    # Turbo's documented server value is https://overpass-next.ea7klk.es/api/.
     @app.get("/api/interpreter")
+    @app.get("/api/interpreter/")
+    @app.get("/api/interpreter/interpreter")
+    @app.get("/api/interpreterinterpreter")
+    @app.get("/apiinterpreter")
+    @app.get("/interpreter")
     async def interpret_get(request: Request):
         return await interpret(request)
 
     @app.post("/api/interpreter")
+    @app.post("/api/interpreter/")
+    @app.post("/api/interpreter/interpreter")
+    @app.post("/api/interpreterinterpreter")
+    @app.post("/apiinterpreter")
+    @app.post("/interpreter")
     async def interpret_post(request: Request):
         return await interpret(request)
 
